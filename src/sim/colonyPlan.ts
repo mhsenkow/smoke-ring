@@ -38,6 +38,12 @@ export interface ColonyState {
   /** Branch energy from sky motes — powers faster build + tree vigor. */
   energy: number;
   homePhase: number;
+  /** Idle-game escalation: each tier widens every goal so work never runs dry. */
+  tier: number;
+  /** Crop beds planted by gardeners — drives passive food income. */
+  bedsPlanted: number;
+  /** Fractional accumulator for passive garden food. */
+  gardenClock: number;
 }
 
 export function createColonyState(
@@ -62,6 +68,9 @@ export function createColonyState(
     waterTotal: 0,
     energy: 0,
     homePhase: 0,
+    tier: 1,
+    bedsPlanted: 0,
+    gardenClock: 0,
   };
 }
 
@@ -337,6 +346,71 @@ export function expandHomePlan(
 
 export function refreshWaterTotal(colony: ColonyState): void {
   colony.waterTotal = colony.cisterns.reduce((a, c) => a + c.water, 0);
+}
+
+/** Soft cap so passive food doesn't trivialize foraging forever. */
+const FOOD_SOFT_CAP = 250;
+
+export interface IdleTickResult {
+  /** Food produced by planted beds this tick (integer part deposited). */
+  foodGrown: number;
+  /** Non-null when the colony just tiered up — flash it. */
+  tierUp: number | null;
+}
+
+/**
+ * The idle-game heartbeat: gardens grow food on their own, and once the pad
+ * has caught up with every goal the colony tiers up and dreams bigger —
+ * wider plaza, deeper mine bands, more huts/gardens/cisterns. Work never
+ * runs dry; it escalates.
+ */
+export function tickColonyIdle(
+  colony: ColonyState,
+  body: VoxelBodyStore,
+  xCenter: number,
+  dt: number,
+): IdleTickResult {
+  // Passive food from planted crop beds (~1 food per bed per 25s).
+  let foodGrown = 0;
+  if (colony.bedsPlanted > 0 && colony.stockpile.food < FOOD_SOFT_CAP) {
+    colony.gardenClock += colony.bedsPlanted * 0.04 * dt;
+    if (colony.gardenClock >= 1) {
+      foodGrown = Math.floor(colony.gardenClock);
+      colony.gardenClock -= foodGrown;
+      colony.stockpile.food = Math.min(
+        FOOD_SOFT_CAP,
+        colony.stockpile.food + foodGrown,
+      );
+    }
+  }
+
+  let tierUp: number | null = null;
+  if (readyToTierUp(colony)) {
+    colony.tier++;
+    tierUp = colony.tier;
+    // Bigger dreams — each tier widens every goal.
+    colony.hutGoal += 2;
+    colony.gardenGoal += 3;
+    colony.cisternGoal += 1;
+    colony.plazaRadiusGoal += 4;
+    colony.mineRadiusGoal += 5;
+    // Seed the next ring of work immediately so crews swing straight into it.
+    expandHomePlan(colony, body, xCenter);
+    expandHomePlan(colony, body, xCenter);
+  }
+
+  return { foodGrown, tierUp };
+}
+
+function readyToTierUp(colony: ColonyState): boolean {
+  return (
+    totalWorkLeft(colony) < 6 &&
+    colony.huts.length >= colony.hutGoal &&
+    colony.huts.every((h) => h.done) &&
+    colony.cisterns.length >= colony.cisternGoal &&
+    colony.plazaRadius >= colony.plazaRadiusGoal &&
+    colony.mineRadius >= colony.mineRadiusGoal
+  );
 }
 
 export function pourWaterIntoCisterns(colony: ColonyState, liters: number): number {

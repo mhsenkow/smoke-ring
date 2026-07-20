@@ -15,6 +15,7 @@ import { createRng } from './sim/rng';
 import {
   bootstrapColonyPlan,
   createColonyState,
+  tickColonyIdle,
 } from './sim/colonyPlan';
 import { FireField } from './sim/fire';
 import {
@@ -79,9 +80,12 @@ import {
 } from './sim/strategicRing';
 import {
   createTribe,
+  createTribespersonAt,
   kickstartTribeJobs,
   stepTribesperson,
+  tribeCapacity,
   tribeStats,
+  tryGrowTribe,
 } from './sim/tribe';
 import { FreeOrbitCamera } from './render/camera';
 import { createSky, SKY_FOG_COLOR } from './render/sky';
@@ -327,6 +331,8 @@ function main(): void {
     voxelRenderer.group.add(m);
     tribeMeshes.set(p.id, m);
   }
+  let growthAccum = 0;
+  let lastDoneHuts = 0;
 
   const gravArrow = new THREE.ArrowHelper(
     new THREE.Vector3(0, 1, 0),
@@ -665,6 +671,8 @@ function main(): void {
       inventory: { ...inventory },
       stockpileFood: stockpile.food,
       colonyEnergy: colony.energy,
+      colonyTier: colony.tier,
+      bedsPlanted: colony.bedsPlanted,
       cisternWater: colony.cisterns.map((c) => c.water),
       vitals: {
         health: vitals.health,
@@ -718,6 +726,8 @@ function main(): void {
     Object.assign(inventory, d.inventory);
     stockpile.food = d.stockpileFood;
     if (typeof d.colonyEnergy === 'number') colony.energy = d.colonyEnergy;
+    if (typeof d.colonyTier === 'number') colony.tier = d.colonyTier;
+    if (typeof d.bedsPlanted === 'number') colony.bedsPlanted = d.bedsPlanted;
     d.cisternWater.forEach((w, i) => {
       if (colony.cisterns[i]) colony.cisterns[i]!.water = w;
     });
@@ -744,8 +754,15 @@ function main(): void {
       }
     }
     for (const td of d.tribe ?? []) {
-      const person = tribe.find((t) => t.id === td.id);
-      if (!person) continue;
+      let person = tribe.find((t) => t.id === td.id);
+      if (!person) {
+        // A newcomer who joined after game start — recreate them
+        person = createTribespersonAt(td.id, td.x, td.y, td.z);
+        tribe.push(person);
+        const m = makeFigureMesh(person.color, false);
+        voxelRenderer.group.add(m);
+        tribeMeshes.set(person.id, m);
+      }
       person.body.x = td.x;
       person.body.y = td.y;
       person.body.z = td.z;
@@ -1117,6 +1134,30 @@ function main(): void {
         );
       }
 
+      // Idle-game heartbeat: gardens grow food, goals escalate, tribe grows
+      const idleFx = tickColonyIdle(colony, tree.body, tree.xCenter, physicsDt);
+      if (idleFx.tierUp !== null) {
+        flash(
+          `HOME TIER ${idleFx.tierUp} — the pad dreams bigger: more huts, wider plaza, deeper mine bands`,
+        );
+      }
+      growthAccum += physicsDt;
+      if (growthAccum >= 7) {
+        growthAccum = 0;
+        const newcomer = tryGrowTribe(tribe, colony, tree.body, tree.xCenter, rng);
+        if (newcomer) {
+          const m = makeFigureMesh(newcomer.color, false);
+          voxelRenderer.group.add(m);
+          tribeMeshes.set(newcomer.id, m);
+          flash(`${newcomer.name} the ${newcomer.role} joins the tuft (pop ${tribe.length})`);
+        }
+      }
+      const doneHutsNow = colony.huts.filter((h) => h.done).length;
+      if (doneHutsNow > lastDoneHuts) {
+        flash(`Hut finished — ${doneHutsNow}/${colony.huts.length} standing`);
+      }
+      lastDoneHuts = doneHutsNow;
+
       tickPonds(ponds, physicsDt);
       tickPondTreePhysics(pondPhysics, ponds, tree.body, tree.xCenter, physicsDt);
       tickTreeWaterFilm(pondPhysics, tree.body, colony, tree.xCenter, physicsDt, rng);
@@ -1263,7 +1304,7 @@ function main(): void {
             (wing.mounted ? ` · fuel ${wing.fuel.toFixed(0)}/${wing.maxFuel}` : ''),
           `Bag  ${inventorySummary(inventory)}`,
           `Tree  health ${vitals.health.toFixed(0)} hyd ${vitals.hydration.toFixed(0)} integ ${vitals.integrity.toFixed(0)} orbit ${vitals.orbitOffset.toFixed(1)}${treeSnap.snapped ? ' · SNAPPED' : ''}${fireField.size ? ` · FIRE×${fireField.size}` : ''}`,
-          `Colony food ${stockpile.food} · energy ${colony.energy.toFixed(1)} · cistern ${colony.waterTotal.toFixed(0)}/${colony.cisterns.reduce((a, c) => a + c.capacity, 0)} · huts ${hutsDone}/${colony.huts.length} · mine ${colony.mineQueue.length} · path ${colony.pathQueue.length} · plaza ${colony.plazaQueue.length} · garden ${colony.gardenQueue.length}`,
+          `Colony T${colony.tier} · pop ${tribe.length}/${tribeCapacity(colony)} · food ${stockpile.food} · energy ${colony.energy.toFixed(1)} · beds ${colony.bedsPlanted} · cistern ${colony.waterTotal.toFixed(0)}/${colony.cisterns.reduce((a, c) => a + c.capacity, 0)} · huts ${hutsDone}/${colony.huts.length} · mine ${colony.mineQueue.length} · path ${colony.pathQueue.length} · plaza ${colony.plazaQueue.length} · garden ${colony.gardenQueue.length}`,
           `Sky  ponds ${pondsAlive}/${ponds.length} (${waterVoxels} H₂O) · tethered ${tethered} · prey ${preyAlive} · motes ${motesAlive} (${motesLodged} lodged) · ${skyTrees.length} trees · ring day ${ring.day}` +
             (treeSnap.departing?.alive ? ' · drifting half' : ''),
           `Jobs  mine ${stats.mining} gather ${stats.gathering} forage ${stats.foraging} haul ${stats.hauling} pave ${stats.paving} plaza ${stats.plaza} garden ${stats.gardening} build ${stats.building} cistern ${stats.cistern} fire ${stats.firefight} water ${stats.waterhaul}`,

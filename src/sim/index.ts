@@ -50,9 +50,12 @@ export {
 } from './pondPhysics';
 export {
   createTribe,
+  createTribespersonAt,
   kickstartTribeJobs,
   stepTribesperson,
+  tribeCapacity,
   tribeStats,
+  tryGrowTribe,
   type Tribesperson,
   type JobKind,
 } from './tribe';
@@ -69,8 +72,10 @@ export {
   colonyJobPressure,
   enqueueMineBand,
   expandHomePlan,
+  tickColonyIdle,
   totalWorkLeft,
   type ColonyState,
+  type IdleTickResult,
 } from './colonyPlan';
 export {
   sampleField,

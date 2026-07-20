@@ -189,6 +189,75 @@ export function kickstartTribeJobs(
   }
 }
 
+/** Two beds per finished hut, plus the founding crew's tents. */
+export function tribeCapacity(colony: ColonyState): number {
+  return 10 + colony.huts.filter((h) => h.done).length * 2;
+}
+
+/** Deterministic member factory — name/role/color derive from id. */
+export function createTribespersonAt(
+  id: number,
+  x: number,
+  y: number,
+  z: number,
+): Tribesperson {
+  return {
+    id,
+    name:
+      NAMES[id % NAMES.length]! +
+      (id >= NAMES.length ? `-${Math.floor(id / NAMES.length)}` : ''),
+    role: ROLES[id % ROLES.length]!,
+    body: createColonist(x, y, z),
+    hunger: 80,
+    carryingFood: 0,
+    carryingWater: 0,
+    job: 'idle',
+    target: null,
+    harvestCell: null,
+    workCell: null,
+    gardenCell: null,
+    intent: 'a newcomer, fresh off the trunk',
+    color: COLORS[id % COLORS.length]!,
+    stuckTimer: 0,
+    jumpCooldown: 0,
+    lastX: x,
+    lastY: y,
+    lastZ: z,
+    streak: 0,
+    lastCraft: null,
+  };
+}
+
+/**
+ * Idle-game growth: food surplus + finished huts attract newcomers.
+ * Returns the new tribesperson (caller adds a mesh), or null.
+ */
+export function tryGrowTribe(
+  tribe: Tribesperson[],
+  colony: ColonyState,
+  body: VoxelBodyStore,
+  xCenter: number,
+  rng: Rng,
+): Tribesperson | null {
+  if (tribe.length >= tribeCapacity(colony)) return null;
+  if (colony.stockpile.food < 30) return null;
+  const homes = colony.huts.filter((h) => h.done);
+  if (homes.length === 0) return null;
+
+  colony.stockpile.food -= 12;
+  const home = homes[Math.floor(rng() * homes.length)]!;
+  const id = tribe.reduce((a, t) => Math.max(a, t.id), 0) + 1;
+  const p = createTribespersonAt(
+    id,
+    home.cx,
+    home.cy + (rng() - 0.5) * 3,
+    home.cz + (rng() - 0.5) * 3,
+  );
+  snapToGround(p.body, body, xCenter, 5);
+  tribe.push(p);
+  return p;
+}
+
 export function stepTribesperson(
   p: Tribesperson,
   body: VoxelBodyStore,
@@ -482,7 +551,21 @@ function pickJob(
   }
 
   if (cands.length === 0) {
-    // Rare idle stroll only when the tip truly has nothing queued
+    // Idle hands still earn: forage a little, chase motes, or stroll.
+    if (
+      colony.stockpile.food < 220 &&
+      tryAssignJob(p, 'forage', body, colony, xCenter, rng, ctx)
+    ) {
+      p.intent = 'gathering leaf-food (no queue work)';
+      return;
+    }
+    if (
+      ctx.motes?.some((m) => m.alive) &&
+      tryAssignJob(p, 'gather', body, colony, xCenter, rng, ctx)
+    ) {
+      return;
+    }
+    // Rare idle stroll only when there is truly nothing to do
     if (totalWorkLeft(colony) === 0 && rng() < 0.15) {
       const ang = rng() * Math.PI * 2;
       const rad = 2 + rng() * 5;
@@ -874,7 +957,8 @@ function actAtTarget(
   }
 
   if (p.job === 'garden' && p.gardenCell) {
-    applyGardenCell(body, p.gardenCell);
+    const applied = applyGardenCell(body, p.gardenCell);
+    if (applied && p.gardenCell.kind === 'bed') colony.bedsPlanted++;
     p.streak++;
     const next = nearestGarden(colony.gardenQueue, p);
     if (next && dist(p, next) < 7 && p.streak < 12) {

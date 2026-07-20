@@ -30,6 +30,8 @@ export interface GameSnapshot {
   };
   stockpileFood: number;
   colonyEnergy?: number;
+  colonyTier?: number;
+  bedsPlanted?: number;
   cisternWater: number[];
   vitals: {
     health: number;
