@@ -1,0 +1,25 @@
+{
+  "name": "smoke-ring",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "description": "The Smoke Ring — real-time voxel strategy sim in a gas torus",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc && vite build",
+    "preview": "vite preview",
+    "test": "vitest run",
+    "test:watch": "vitest"
+  },
+  "dependencies": {
+    "seedrandom": "^3.0.5",
+    "three": "^0.172.0"
+  },
+  "devDependencies": {
+    "@types/seedrandom": "^3.0.8",
+    "@types/three": "^0.172.0",
+    "typescript": "^5.7.3",
+    "vite": "^6.0.7",
+    "vitest": "^2.1.8"
+  }
+}

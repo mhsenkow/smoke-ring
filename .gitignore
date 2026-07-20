@@ -1,0 +1,12 @@
+# Vite
+node_modules
+dist
+*.local
+.DS_Store
+*.log
+.env
+.env.*
+!.env.example
+coverage
+.vscode/*
+!.vscode/extensions.json
