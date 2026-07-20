@@ -178,3 +178,263 @@ kbd {
   background: rgba(0, 20, 40, 0.35);
   font-size: 0.85em;
 }
+
+/* —— Kendy terminal —— */
+.kendy-terminal {
+  position: absolute;
+  right: 1.25rem;
+  bottom: 4.5rem;
+  width: min(26rem, calc(100vw - 2rem));
+  max-height: min(52vh, 28rem);
+  display: none;
+  flex-direction: column;
+  gap: 0.45rem;
+  padding: 0.65rem 0.75rem 0.75rem;
+  background: rgba(8, 18, 14, 0.92);
+  border: 1px solid rgba(80, 220, 140, 0.35);
+  box-shadow: 0 0 24px rgba(20, 80, 40, 0.35);
+  pointer-events: auto;
+  z-index: 20;
+  font-size: 0.72rem;
+  line-height: 1.45;
+  color: #b8f0c8;
+}
+
+.kendy-terminal.open {
+  display: flex;
+}
+
+.kendy-chrome {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  letter-spacing: 0.14em;
+  font-size: 0.68rem;
+  opacity: 0.85;
+  border-bottom: 1px solid rgba(80, 220, 140, 0.25);
+  padding-bottom: 0.35rem;
+}
+
+.kendy-close {
+  background: transparent;
+  border: none;
+  color: #b8f0c8;
+  cursor: pointer;
+  font-size: 0.9rem;
+  opacity: 0.7;
+}
+
+.kendy-lock {
+  opacity: 0.75;
+  padding: 0.4rem 0;
+}
+
+.kendy-log {
+  flex: 1;
+  overflow-y: auto;
+  min-height: 8rem;
+  max-height: 16rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+}
+
+.kendy-line.user {
+  color: #e8f0f8;
+  opacity: 0.9;
+}
+
+.kendy-line.kendy {
+  color: #9dffb8;
+}
+
+.kendy-line.sys {
+  opacity: 0.55;
+  font-style: italic;
+}
+
+.kendy-suggest,
+.kendy-objectives {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+}
+
+.kendy-obj-title {
+  width: 100%;
+  opacity: 0.55;
+  letter-spacing: 0.08em;
+  font-size: 0.65rem;
+}
+
+.kendy-chip,
+.kendy-obj {
+  pointer-events: auto;
+  cursor: pointer;
+  border: 1px solid rgba(80, 220, 140, 0.4);
+  background: rgba(20, 50, 30, 0.7);
+  color: #c8ffd8;
+  padding: 0.2rem 0.45rem;
+  font: inherit;
+  font-size: 0.68rem;
+  text-align: left;
+}
+
+.kendy-form {
+  display: flex;
+  gap: 0.35rem;
+}
+
+.kendy-form.busy {
+  opacity: 0.55;
+}
+
+.kendy-input {
+  flex: 1;
+  background: rgba(0, 20, 12, 0.8);
+  border: 1px solid rgba(80, 220, 140, 0.35);
+  color: #e8f0f8;
+  padding: 0.35rem 0.45rem;
+  font: inherit;
+}
+
+.kendy-form button {
+  background: rgba(40, 120, 70, 0.85);
+  border: 1px solid rgba(120, 255, 160, 0.35);
+  color: #e8ffe8;
+  padding: 0.35rem 0.6rem;
+  font: inherit;
+  cursor: pointer;
+}
+
+.kendy-settings {
+  border-top: 1px solid rgba(80, 220, 140, 0.2);
+  padding-top: 0.35rem;
+  opacity: 0.9;
+}
+
+.kendy-settings summary {
+  cursor: pointer;
+  letter-spacing: 0.06em;
+  opacity: 0.7;
+  margin-bottom: 0.35rem;
+}
+
+.kendy-settings label {
+  display: flex;
+  flex-direction: column;
+  gap: 0.15rem;
+  margin-bottom: 0.35rem;
+  opacity: 0.85;
+}
+
+.kendy-settings input[type='text'],
+.kendy-settings input[type='password'],
+.kendy-settings .kendy-base,
+.kendy-settings .kendy-model,
+.kendy-settings .kendy-key {
+  background: rgba(0, 20, 12, 0.8);
+  border: 1px solid rgba(80, 220, 140, 0.3);
+  color: #e8f0f8;
+  padding: 0.25rem 0.35rem;
+  font: inherit;
+}
+
+.kendy-check {
+  flex-direction: row !important;
+  align-items: center;
+  gap: 0.4rem !important;
+}
+
+.kendy-settings-row {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  margin: 0.35rem 0;
+}
+
+.kendy-save-settings {
+  background: rgba(40, 120, 70, 0.85);
+  border: 1px solid rgba(120, 255, 160, 0.35);
+  color: #e8ffe8;
+  padding: 0.25rem 0.5rem;
+  font: inherit;
+  cursor: pointer;
+}
+
+.kendy-hint {
+  opacity: 0.55;
+  font-size: 0.65rem;
+  line-height: 1.4;
+}
+
+.kendy-hint code {
+  color: #9dffb8;
+}
+
+/* —— Ring map —— */
+.ring-map {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  display: none;
+  flex-direction: column;
+  gap: 0.4rem;
+  padding: 0.75rem 0.9rem 0.9rem;
+  background: rgba(8, 14, 22, 0.94);
+  border: 1px solid rgba(160, 190, 220, 0.35);
+  box-shadow: 0 0 28px rgba(20, 40, 80, 0.45);
+  pointer-events: auto;
+  z-index: 22;
+  color: #d0e4f8;
+  font-size: 0.72rem;
+}
+
+.ring-map.open {
+  display: flex;
+}
+
+.ring-chrome {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  letter-spacing: 0.12em;
+  opacity: 0.85;
+  border-bottom: 1px solid rgba(160, 190, 220, 0.25);
+  padding-bottom: 0.3rem;
+}
+
+.ring-close {
+  background: transparent;
+  border: none;
+  color: #d0e4f8;
+  cursor: pointer;
+  font-size: 0.9rem;
+}
+
+.ring-canvas {
+  display: block;
+  width: min(420px, 70vw);
+  height: auto;
+  cursor: crosshair;
+}
+
+.ring-legend {
+  max-width: 420px;
+  opacity: 0.75;
+  line-height: 1.5;
+}
+
+.ring-swatch {
+  display: inline-block;
+  width: 0.55rem;
+  height: 0.55rem;
+  margin-right: 0.25rem;
+  vertical-align: middle;
+}
+
+.ring-detail {
+  opacity: 0.85;
+  min-height: 1.2em;
+}

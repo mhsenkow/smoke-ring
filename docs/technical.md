@@ -187,11 +187,11 @@ RimWorld-style priority grid = a scored job market:
 
 | Provider | When |
 | --- | --- |
-| (a) Canned fallback | Default, offline |
-| (b) Direct Anthropic with user-supplied key in localStorage | Dev/enthusiast mode |
-| (c) Thin proxy endpoint | Public deployment — never ship a key in client JS |
+| (a) Canned / state-aware fallback | Default when no live host |
+| (b) Local or free OpenAI-compatible | Ollama (`http://127.0.0.1:11434/v1`), LM Studio, Groq free tier, OpenRouter free models — base URL + model + optional key in terminal settings |
+| (c) Thin proxy endpoint | Public deployment — never ship a paid key in client JS |
 
-Build (a)+(b) first; (c) is a deploy-time concern.
+**No Anthropic client dependency.** Prefer local Ollama; free cloud keys are optional.
 
 ### Latency is diegetic
 

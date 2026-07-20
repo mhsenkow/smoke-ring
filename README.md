@@ -42,8 +42,10 @@ No game engine. Sim is DOM-free and testable headless.
 | 1 | One tree | Done |
 | 2 | Tiny colony | Done |
 | 3 | The sky economy | **Playable** — ponds, prey, harpoon, wing pod, trajectory, firefight, save v3 |
-| 4 | Tree vitals | **Partial** — crises + gameplay bite; tree-snap still next |
-| 5 | Kendy | Planned |
+| 4 | Tree vitals | **Done** — crises, cisterns, drought/drift bite, **tree-snap** (N to force) |
+| 5 | Kendy | **Playable** — Voice relic, terminal (K), local/free LLM (Ollama/Groq) + canned fallback |
+| 6 | Strategic ring | **Partial** — 360 sectors, day tick, ring-map UI (**M**) · migration/trade lanes next |
+| 7 | The Navy & diplomacy | Planned |
 | 6 | Strategic ring | Planned |
 | 7 | The Navy & diplomacy | Planned |
 | 8 | Endgames | Planned |
@@ -69,7 +71,16 @@ npm run build    # Production build
 | G | Hunt nearby prey |
 | H | Harpoon a pond to the pad |
 | C | Scoop water → cistern or bag |
+| N | Force tree-snap (playtest / integrity collapse) |
+| K | Toggle Kendy Voice terminal (after finding the green crystal) |
+| M | Ring map (strategic wheel) |
 | F5 / F9 | Save / load |
+
+### Kendy link (local / free)
+
+Terminal → **Link settings**: defaults to **Ollama** at `http://127.0.0.1:11434/v1` (model `llama3.2`). If nothing is listening, Kendy uses recorded counsel.
+
+Free cloud example: Groq base `https://api.groq.com/openai/v1`, model `llama-3.1-8b-instant`, paste a free API key. No Anthropic client.
 | 1–8 | Tools (8 = fire) |
 
 Blue line while flying = CW coast preview after a burn.

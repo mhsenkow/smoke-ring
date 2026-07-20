@@ -85,6 +85,18 @@ export {
   type VitalsEffects,
 } from './treeVitals';
 export {
+  assignSnapMomenta,
+  conserveLinearMomenta,
+  createTreeSnapRuntime,
+  executeTreeSnap,
+  rescueTowardHome,
+  shouldTreeSnap,
+  tickTreeSnap,
+  tumbleCentrifugal,
+  type TreeSnapRuntime,
+  type SnappedHalf,
+} from './treeSnap';
+export {
   sampleTrajectory,
   sampleBurnCoast,
   solveCoastVelocity,
@@ -106,3 +118,11 @@ export {
   previewWingCoast,
   type WingPod,
 } from './wingPod';
+export {
+  createStrategicRing,
+  tickStrategicRing,
+  sectorSummary,
+  type StrategicRing,
+  type RingFaction,
+} from './strategicRing';
+

@@ -119,6 +119,38 @@ export class VoxelBodyStore {
     return n;
   }
 
+  /** Visit every non-air voxel (body-local integer coords). */
+  forEachFilled(
+    fn: (x: number, y: number, z: number, block: BlockId) => void,
+  ): void {
+    for (const [key, chunk] of this.chunks) {
+      const [cx, cy, cz] = parseChunkKey(key);
+      for (let lz = 0; lz < CHUNK_SIZE; lz++) {
+        for (let ly = 0; ly < CHUNK_SIZE; ly++) {
+          for (let lx = 0; lx < CHUNK_SIZE; lx++) {
+            const b = chunk[localIndex(lx, ly, lz)]!;
+            if (b === Block.Air) continue;
+            fn(
+              cx * CHUNK_SIZE + lx,
+              cy * CHUNK_SIZE + ly,
+              cz * CHUNK_SIZE + lz,
+              b,
+            );
+          }
+        }
+      }
+    }
+  }
+
+  /** Wipe all voxels (keeps id/transform). */
+  clearAll(): void {
+    this.chunks.clear();
+    this.dirty.clear();
+    this.hasBounds = false;
+    this.minX = this.minY = this.minZ = 0;
+    this.maxX = this.maxY = this.maxZ = 0;
+  }
+
   private expandBounds(x: number, y: number, z: number): void {
     if (!this.hasBounds) {
       this.minX = x;

@@ -16,6 +16,8 @@ export interface TreeVitals {
   orbitOffset: number;
   /** Active crisis banner (null = calm). */
   crisis: string | null;
+  /** True after the tree-snap event. */
+  snapped: boolean;
 }
 
 export interface VitalsEffects {
@@ -35,6 +37,7 @@ export function createTreeVitals(): TreeVitals {
     integrity: 92,
     orbitOffset: 0,
     crisis: null,
+    snapped: false,
   };
 }
 
@@ -62,7 +65,7 @@ export function tickTreeVitals(
   vitals.hydration = Math.max(0, vitals.hydration - (0.35 + thin * 0.55) * dt);
 
   if (fireCount > 0) {
-    vitals.integrity = Math.max(0, vitals.integrity - fireCount * 0.04 * dt);
+    vitals.integrity = Math.max(0, vitals.integrity - fireCount * 0.055 * dt);
     vitals.health = Math.max(0, vitals.health - fireCount * 0.06 * dt);
   }
 
@@ -103,8 +106,12 @@ function pickCrisis(
   fireCount: number,
   colony: ColonyState,
 ): string | null {
+  if (v.snapped && v.integrity < 40) {
+    return 'TREE SNAPPED — cling to your half; the other drifts Out';
+  }
   if (fireCount >= 8) return 'TUFT FIRE — dig it out or the tree dies';
   if (fireCount >= 3) return 'Fire on the tuft';
+  if (!v.snapped && v.integrity < 25) return 'Trunk integrity critical — storm snap imminent';
   if (v.integrity < 35) return 'Trunk integrity critical';
   if (v.hydration < 12) return 'Drought — fill cisterns from ponds';
   if (Math.abs(v.orbitOffset) > 10) return 'Thin air — tree drifting from Ring median';

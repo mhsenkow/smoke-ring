@@ -1,10 +1,20 @@
 /**
- * Pluggable AI transport stub (Phase 5).
- * Providers: canned fallback (default) | user key | proxy.
- * The LLM proposes; the sim disposes.
+ * Pluggable AI transport (Phase 5).
+ * Cascade: local/free OpenAI-compatible (Ollama, Groq, …) → state-aware canned fallback.
+ * The LLM proposes; the sim disposes. No Anthropic dependency.
  */
 
-export type AiProviderKind = 'fallback' | 'user-key' | 'proxy';
+import { KendyAwareFallbackProvider } from './kendy';
+import type { DigestInput } from './digest';
+import {
+  loadAiSettings,
+  OpenAiCompatibleProvider,
+  probeAiEndpoint,
+  saveAiSettings,
+  type AiEndpointSettings,
+} from './localProvider';
+
+export type AiProviderKind = 'fallback' | 'user-key' | 'proxy' | 'local';
 
 export interface AiMessage {
   role: 'system' | 'user' | 'assistant';
@@ -53,35 +63,83 @@ const FALLBACKS: Record<string, string> = {
 };
 
 /**
- * Single-queue client. 1 concurrent call. Phase 5 adds budget + zod validation.
+ * Single-queue client. Tries live local/free endpoint, then canned Kendy.
  */
 export class AiClient {
-  private provider: AiProvider;
   private queue: Promise<void> = Promise.resolve();
   private inflight = false;
+  private readonly kendyAware: KendyAwareFallbackProvider;
+  private readonly live: OpenAiCompatibleProvider;
+  private settings: AiEndpointSettings;
+  private liveReachable: boolean | null = null;
+  private lastSource: 'live' | 'fallback' = 'fallback';
 
-  constructor(provider: AiProvider = new FallbackProvider()) {
-    this.provider = provider;
+  constructor() {
+    this.kendyAware = new KendyAwareFallbackProvider();
+    this.settings = loadAiSettings();
+    this.live = new OpenAiCompatibleProvider(this.settings);
   }
 
-  setProvider(provider: AiProvider): void {
-    this.provider = provider;
+  configure(settings: AiEndpointSettings): void {
+    this.settings = settings;
+    saveAiSettings(settings);
+    this.live.configure(settings);
+    this.liveReachable = null;
+  }
+
+  getSettings(): AiEndpointSettings {
+    return { ...this.settings };
+  }
+
+  /** Feed latest digest into the offline Kendy provider. */
+  setKendyDigest(d: DigestInput | null): void {
+    this.kendyAware.setDigest(d);
   }
 
   get providerKind(): AiProviderKind {
-    return this.provider.kind;
+    return this.lastSource === 'live' ? 'local' : 'fallback';
+  }
+
+  get lastUsedLive(): boolean {
+    return this.lastSource === 'live';
+  }
+
+  async refreshProbe(): Promise<boolean> {
+    if (!this.settings.preferLive) {
+      this.liveReachable = false;
+      return false;
+    }
+    this.liveReachable = await probeAiEndpoint(this.settings);
+    return this.liveReachable;
   }
 
   async request(req: AiRequest): Promise<AiResponse> {
     const run = this.queue.then(async () => {
       this.inflight = true;
       try {
-        return await this.provider.complete(req);
+        await delay(req.channel === 'kendy' ? 280 + Math.random() * 220 : 40);
+
+        if (this.settings.preferLive) {
+          if (this.liveReachable === null) {
+            this.liveReachable = await probeAiEndpoint(this.settings);
+          }
+          if (this.liveReachable) {
+            try {
+              const liveRes = await this.live.complete(req);
+              this.lastSource = 'live';
+              return liveRes;
+            } catch {
+              this.liveReachable = false;
+            }
+          }
+        }
+
+        this.lastSource = 'fallback';
+        return await this.kendyAware.complete(req);
       } finally {
         this.inflight = false;
       }
     });
-    // Keep the chain alive even if a caller ignores the rejection
     this.queue = run.then(
       () => undefined,
       () => undefined,
@@ -92,6 +150,10 @@ export class AiClient {
   get busy(): boolean {
     return this.inflight;
   }
+}
+
+function delay(ms: number): Promise<void> {
+  return new Promise((r) => setTimeout(r, ms));
 }
 
 export const aiClient = new AiClient();

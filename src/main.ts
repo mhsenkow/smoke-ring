@@ -1,6 +1,5 @@
 /**
- * Phase 3–4 — Sky economy with living vitals.
- * Firefight, crises, wing refuel, pond respawn; characters are the only non-voxels.
+ * Phase 3–6 — Sky economy, tree-snap, Kendy (local/free), strategic ring map.
  */
 
 import * as THREE from 'three';
@@ -43,6 +42,14 @@ import {
 } from './sim/prey';
 import { createTreeVitals, tickTreeVitals, type VitalsEffects } from './sim/treeVitals';
 import {
+  createTreeSnapRuntime,
+  executeTreeSnap,
+  rescueTowardHome,
+  shouldTreeSnap,
+  tickTreeSnap,
+  tumbleCentrifugal,
+} from './sim/treeSnap';
+import {
   createWingPod,
   dismountWingPod,
   mountWingPod,
@@ -50,6 +57,15 @@ import {
   refuelWingPod,
   tickWingPod,
 } from './sim/wingPod';
+import { aiClient } from './ai/aiClient';
+import { digestGameState, type DigestInput } from './ai/digest';
+import { parseKendyStructured, type KendySuggestion } from './ai/kendy';
+import { createKendyTerminal } from './ui/kendyTerminal';
+import { createRingMap } from './ui/ringMap';
+import {
+  createStrategicRing,
+  tickStrategicRing,
+} from './sim/strategicRing';
 import {
   createTribe,
   kickstartTribeJobs,
@@ -133,6 +149,7 @@ function main(): void {
   let playerFood = 0;
   const inventory = createInventory();
   const vitals = createTreeVitals();
+  const treeSnap = createTreeSnapRuntime();
   const fireField = new FireField();
   let vitalsFx: VitalsEffects = {
     hungerMul: 1,
@@ -143,6 +160,146 @@ function main(): void {
 
   const playerMesh = makeFigureMesh(0xffb040, true);
   voxelRenderer.group.add(playerMesh);
+
+  // Departing half after tree-snap (CW + tumble)
+  const snapHalfRenderer = new VoxelBodyRenderer();
+  snapHalfRenderer.group.visible = false;
+  scene.add(snapHalfRenderer.group);
+
+  // Phase 5 — Voice relic + Kendy terminal
+  const relicPos = {
+    x: tree.outTuftSpawn.x + 2.5,
+    y: tree.outTuftSpawn.y + 4,
+    z: tree.outTuftSpawn.z - 3,
+  };
+  let voiceUnlocked = false;
+  const relicMesh = new THREE.Mesh(
+    new THREE.BoxGeometry(0.7, 0.7, 0.7),
+    new THREE.MeshStandardMaterial({
+      color: 0x66ffaa,
+      emissive: 0x228855,
+      emissiveIntensity: 0.85,
+      roughness: 0.35,
+    }),
+  );
+  relicMesh.position.copy(bodyToThree(relicPos.x, relicPos.y, relicPos.z));
+  voxelRenderer.group.add(relicMesh);
+
+  const kendyTerm = createKendyTerminal({
+    onSubmit: (text) => {
+      void askKendy(text);
+    },
+    onPickSuggestion: (s) => {
+      flash(`Counsel pinned: ${s.label}`);
+    },
+    onSaveSettings: async (s) => {
+      aiClient.configure(s);
+      kendyTerm.setLinkStatus('link: probing…');
+      const ok = await aiClient.refreshProbe();
+      kendyTerm.setLinkStatus(
+        ok ? `link: live (${s.model})` : 'link: canned fallback (no live host)',
+      );
+      kendyTerm.appendSystem(
+        ok
+          ? `Live Voice acquired — ${s.model} @ ${s.baseUrl}`
+          : 'No live host — using recorded counsel. Start Ollama or set a free endpoint.',
+      );
+    },
+  });
+  void aiClient.refreshProbe().then((ok) => {
+    const s = aiClient.getSettings();
+    kendyTerm.setLinkStatus(
+      ok ? `link: live (${s.model})` : 'link: canned fallback',
+    );
+  });
+
+  const ring = createStrategicRing(seed, 0);
+  const ringMap = createRingMap();
+  ringMap.render(ring);
+
+  function buildDigest(): DigestInput {
+    const stats = tribeStats(tribe);
+    return {
+      seed,
+      tick: clock.tick,
+      tree: {
+        health: vitals.health,
+        hydration: vitals.hydration,
+        integrity: vitals.integrity,
+        orbitOffset: vitals.orbitOffset,
+        snapped: vitals.snapped || treeSnap.snapped,
+        crisis: vitals.crisis,
+      },
+      colony: {
+        food: stockpile.food,
+        water: colony.waterTotal,
+        cisterns: colony.cisterns.length,
+        hutsDone: colony.huts.filter((h) => h.done).length,
+        hutsTotal: colony.huts.length,
+        mineQueue: colony.mineQueue.length,
+        pathQueue: colony.pathQueue.length,
+        plazaQueue: colony.plazaQueue.length,
+        gardenQueue: colony.gardenQueue.length,
+      },
+      tribe: {
+        count: stats.count,
+        avgHunger: stats.avgHunger,
+        mining: stats.mining,
+        building: stats.building,
+        gardening: stats.gardening,
+      },
+      sky: {
+        pondsAlive: ponds.filter((p) => p.alive).length,
+        tethered: ponds.filter((p) => p.tethered && p.alive).length,
+        preyAlive: prey.filter((p) => p.alive).length,
+        fire: fireField.size,
+      },
+      player: {
+        hunger: playerHunger,
+        food: playerFood,
+        mode: wing.mounted ? 'wing-pod' : player.mode,
+      },
+    };
+  }
+
+  async function askKendy(userText: string): Promise<void> {
+    if (!voiceUnlocked) {
+      kendyTerm.appendSystem('No Voice link — find the green crystal on the out-tuft.');
+      return;
+    }
+    const capped = userText.slice(0, 280);
+    kendyTerm.appendUser(capped);
+    kendyTerm.setBusy(true);
+    kendyTerm.appendSystem('…acquiring Discipline signal…');
+    const digest = buildDigest();
+    aiClient.setKendyDigest(digest);
+    try {
+      const res = await aiClient.request({
+        channel: 'kendy',
+        messages: [
+          { role: 'system', content: digestGameState(digest) },
+          { role: 'user', content: capped },
+        ],
+      });
+      let suggestions: KendySuggestion[] = [];
+      if (res.structured && typeof res.structured === 'object') {
+        const s = (res.structured as { suggest?: KendySuggestion[] }).suggest;
+        if (Array.isArray(s)) suggestions = s;
+      } else {
+        suggestions = parseKendyStructured(res.text).suggestions;
+      }
+      kendyTerm.appendKendy(res.text, suggestions);
+      if (res.fromFallback) {
+        kendyTerm.appendSystem('(recorded counsel — no live local/free model)');
+      } else {
+        kendyTerm.appendSystem('(live local/free model)');
+      }
+    } catch {
+      kendyTerm.appendSystem('Signal lost.');
+    } finally {
+      kendyTerm.setBusy(false);
+    }
+  }
 
   // Tribe
   const tribe = createTribe(tree.outTuftSpawn, TRIBE_SIZE, seed);
@@ -229,6 +386,7 @@ function main(): void {
   const pointer = new THREE.Vector2();
 
   window.addEventListener('keydown', (e) => {
+    if ((e.target as HTMLElement | null)?.tagName === 'INPUT') return;
     keys.add(e.code);
     if (e.code === 'Space') {
       e.preventDefault();
@@ -290,6 +448,29 @@ function main(): void {
         scarePrey(prey, pos.x, pos.y, pos.z);
         preyRenderer.sync(prey);
       } else flash('No prey in reach');
+    }
+    if (e.code === 'KeyN') {
+      if (treeSnap.snapped) flash('Tree already snapped');
+      else {
+        vitals.integrity = 8;
+        const ok = tryPerformSnap();
+        if (!ok) flash('Snap failed — trunk still connected');
+      }
+    }
+    if (e.code === 'KeyK') {
+      if (!voiceUnlocked) {
+        kendyTerm.open();
+        flash('Find the green Voice crystal on the out-tuft, then press K');
+      } else {
+        kendyTerm.toggle();
+      }
+    }
+    if (e.code === 'KeyM') {
+      ringMap.toggle();
+      if (ringMap.isOpen()) {
+        ringMap.render(ring);
+        flash('Ring map — click a sector');
+      }
     }
     if (e.code === 'F5') {
       e.preventDefault();
@@ -403,6 +584,46 @@ function main(): void {
     toastT = 2.2;
   }
 
+  function tryPerformSnap(): boolean {
+    const result = executeTreeSnap({
+      body: tree.body,
+      vitals,
+      xCenter: tree.xCenter,
+      outSeed: tree.outTuftSpawn,
+      inSeed: tree.inTuftSpawn,
+      playerX: player.x,
+      snapRuntime: treeSnap,
+    });
+    if (!result.ok || !treeSnap.departing) return false;
+
+    voxelRenderer.sync(tree.body, true);
+    snapHalfRenderer.sync(treeSnap.departing.body, true);
+    snapHalfRenderer.group.visible = true;
+
+    const homeTarget =
+      treeSnap.homeSide === 'out' ? tree.outTuftSpawn : tree.inTuftSpawn;
+    rescueTowardHome(player, treeSnap.homeSide, tree.xCenter, homeTarget);
+    snapToGround(player, tree.body, tree.xCenter, 6);
+    for (const p of tribe) {
+      rescueTowardHome(p.body, treeSnap.homeSide, tree.xCenter, homeTarget);
+      snapToGround(p.body, tree.body, tree.xCenter, 5);
+      p.job = 'idle';
+      p.intent = 'clinging after the snap';
+      p.target = null;
+    }
+    // Drop fire cells that rode the departing half
+    fireField.fromArray(
+      fireField.toArray().filter((k) => {
+        const [x, y, z] = k.split(',').map(Number);
+        return tree.body.get(x!, y!, z!) === Block.Fire;
+      }),
+    );
+    flash(
+      `TREE SNAPPED — kept ${treeSnap.homeSide}-tuft (${result.homeCells} voxels); other half drifts`,
+    );
+    return true;
+  }
+
   function persistSave(): void {
     const snap: GameSnapshot = {
       player: {
@@ -471,6 +692,7 @@ function main(): void {
     });
     Object.assign(vitals, d.vitals);
     vitals.crisis = null;
+    if (vitals.snapped === undefined) vitals.snapped = false;
     wing.fuel = d.wing.fuel;
     wing.dockX = d.wing.dockX;
     wing.dockY = d.wing.dockY;
@@ -736,6 +958,33 @@ function main(): void {
     treeBob.phase += wallDt * 0.15;
     // Barely-there ambient drift — the tree's form is the star, not motion
     voxelRenderer.group.position.y = Math.sin(treeBob.phase) * 0.04;
+    if (!voiceUnlocked) {
+      relicMesh.rotation.y += wallDt * 0.9;
+      relicMesh.position.y =
+        bodyToThree(relicPos.x, relicPos.y, relicPos.z).y +
+        Math.sin(treeBob.phase * 4) * 0.15;
+      const dRelic = Math.hypot(
+        player.x - relicPos.x,
+        player.y - relicPos.y,
+        player.z - relicPos.z,
+      );
+      if (dRelic < 2.2) {
+        voiceUnlocked = true;
+        relicMesh.visible = false;
+        kendyTerm.setUnlocked(true);
+        kendyTerm.appendSystem('Voice crystal bonded. Channel to Discipline is open.');
+        kendyTerm.appendKendy(
+          'This is Kendy. You found a working link. Ask me about the tree, the rhyme, or your crises — I advise; you decide.',
+          [
+            { id: 'status', label: 'Ask for a status reading' },
+            { id: 'rhyme', label: 'Ask about the drift rhyme' },
+          ],
+        );
+        kendyTerm.open();
+        flash('Voice crystal found — Kendy online (K to toggle)');
+        void askKendy('Give me a status reading of our tree and colony.');
+      }
+    }
 
     if (toastT > 0) toastT -= wallDt;
 
@@ -854,6 +1103,31 @@ function main(): void {
         rng,
         fireField.size,
       );
+
+      if (shouldTreeSnap(vitals, treeSnap, fireField.size)) {
+        tryPerformSnap();
+      }
+      tickTreeSnap(treeSnap, physicsDt);
+
+      if (tickStrategicRing(ring, physicsDt, rng)) {
+        ringMap.render(ring);
+        if (ring.day % 5 === 0) {
+          flash(`Ring day ${ring.day} — tribes shift on the wheel`);
+        }
+      }
+
+      if (treeSnap.snapped && Math.abs(treeSnap.homeOmega) > 0.02) {
+        const cf = tumbleCentrifugal(
+          player.x,
+          player.y,
+          player.z,
+          treeSnap.homeOmega,
+          tree.xCenter,
+        );
+        player.vx += cf.ax * physicsDt;
+        player.vy += cf.ay * physicsDt;
+        player.vz += cf.az * physicsDt;
+      }
     }
 
     pondField.sync(ponds);
@@ -868,6 +1142,18 @@ function main(): void {
     // Remesh if tribe / fire / drought dirtied chunks
     if (tree.body.dirty.size > 0) {
       voxelRenderer.sync(tree.body);
+    }
+
+    // Home tumble lean after snap
+    voxelRenderer.group.rotation.z = treeSnap.snapped
+      ? Math.sin(treeSnap.homeSpin) * 0.22
+      : 0;
+    if (treeSnap.departing?.alive) {
+      const h = treeSnap.departing;
+      const t = bodyToThree(h.state.x, h.state.y, h.state.z);
+      snapHalfRenderer.group.position.copy(t);
+      snapHalfRenderer.group.rotation.set(h.spinPitch, h.spinYaw, h.spinRoll);
+      snapHalfRenderer.group.visible = true;
     }
 
     playerMesh.visible = !wing.mounted;
@@ -937,14 +1223,15 @@ function main(): void {
           `You: ${modeLabel}${player.onGround ? ' cling' : ''} on ${ground} · hunger ${playerHunger.toFixed(0)} · food ${playerFood}` +
             (wing.mounted ? ` · fuel ${wing.fuel.toFixed(0)}/${wing.maxFuel}` : ''),
           `Bag  ${inventorySummary(inventory)}`,
-          `Tree  health ${vitals.health.toFixed(0)} hyd ${vitals.hydration.toFixed(0)} integ ${vitals.integrity.toFixed(0)} orbit ${vitals.orbitOffset.toFixed(1)}${fireField.size ? ` · FIRE×${fireField.size}` : ''}`,
+          `Tree  health ${vitals.health.toFixed(0)} hyd ${vitals.hydration.toFixed(0)} integ ${vitals.integrity.toFixed(0)} orbit ${vitals.orbitOffset.toFixed(1)}${treeSnap.snapped ? ' · SNAPPED' : ''}${fireField.size ? ` · FIRE×${fireField.size}` : ''}`,
           `Colony food ${stockpile.food} · cistern ${colony.waterTotal.toFixed(0)}/${colony.cisterns.reduce((a, c) => a + c.capacity, 0)} · huts ${hutsDone}/${colony.huts.length} · mine ${colony.mineQueue.length} · path ${colony.pathQueue.length} · plaza ${colony.plazaQueue.length} · garden ${colony.gardenQueue.length}`,
-          `Sky  ponds ${pondsAlive}/${ponds.length} (${waterVoxels} H₂O) · tethered ${tethered} · prey ${preyAlive} · ${skyTrees.length} trees`,
+          `Sky  ponds ${pondsAlive}/${ponds.length} (${waterVoxels} H₂O) · tethered ${tethered} · prey ${preyAlive} · ${skyTrees.length} trees · ring day ${ring.day}` +
+            (treeSnap.departing?.alive ? ' · drifting half' : ''),
           `Jobs  mine ${stats.mining} forage ${stats.foraging} haul ${stats.hauling} pave ${stats.paving} plaza ${stats.plaza} garden ${stats.gardening} build ${stats.building} cistern ${stats.cistern} fire ${stats.firefight} water ${stats.waterhaul}`,
           intentLine,
           `Tool: ${toolLabel(tool)}` + (toastT > 0 ? `  ·  ${toast}` : ''),
           '',
-          'V wing · G hunt · H harpoon · C water · Dig/Water douse fire · F5/F9 save',
+          'V wing · G hunt · H harpoon · C water · N snap · K Kendy · M ring · F5/F9 save',
         ].join('\n'),
       );
       renderVitalsBars({
