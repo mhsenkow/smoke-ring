@@ -46,9 +46,9 @@ No game engine. Sim is DOM-free and testable headless.
 | 5 | Kendy | **Playable** — Voice relic, terminal (K), local/free LLM (Ollama/Groq) + canned fallback |
 | 6 | Strategic ring | **Partial** — 360 sectors, day tick, ring-map UI (**M**) · migration/trade lanes next |
 | 7 | The Navy & diplomacy | Planned |
-| 6 | Strategic ring | Planned |
-| 7 | The Navy & diplomacy | Planned |
 | 8 | Endgames | Planned |
+
+Beyond the phase plan: **pond ↔ trunk water physics** (tidal cling, bark splash, dripping film that soaks into cisterns) and **energy motes** (golden sky drift that lodges in foliage, feeds colony energy, boosts tree vigor and craft speed).
 
 ---
 
@@ -69,21 +69,28 @@ npm run build    # Production build
 | WASD | Thrust East/West/North/South while mounted |
 | Space / Shift+Space | Thrust Out / In while mounted |
 | G | Hunt nearby prey |
+| U | Siphon a golden energy mote |
 | H | Harpoon a pond to the pad |
 | C | Scoop water → cistern or bag |
 | N | Force tree-snap (playtest / integrity collapse) |
 | K | Toggle Kendy Voice terminal (after finding the green crystal) |
 | M | Ring map (strategic wheel) |
 | F5 / F9 | Save / load |
+| 1–8 | Tools (8 = fire) |
+
+Blue line while flying = CW coast preview after a burn.
+
+### Water & energy (the living sky)
+
+- **Ponds** drift on Coriolis winds. Near the trunk they feel tidal pull, damp against bark, and **splash a water film** onto the tree.
+- The **film** drips along tidal down, creeps capillary-style across bark, soaks into **cisterns**, and slowly evaporates.
+- **Energy motes** (golden octahedra) lodge in foliage and bleed into the colony energy pool. The tribe's **gather** job harvests them; energy feeds tree health/hydration and gives miners and pavers craft bursts.
 
 ### Kendy link (local / free)
 
 Terminal → **Link settings**: defaults to **Ollama** at `http://127.0.0.1:11434/v1` (model `llama3.2`). If nothing is listening, Kendy uses recorded counsel.
 
 Free cloud example: Groq base `https://api.groq.com/openai/v1`, model `llama-3.1-8b-instant`, paste a free API key. No Anthropic client.
-| 1–8 | Tools (8 = fire) |
-
-Blue line while flying = CW coast preview after a burn.
 
 
 ### Phase 1 controls (still available in spirit)
