@@ -129,6 +129,25 @@ export function refuelWingPod(pod: WingPod, amount: number): void {
   pod.fuel = Math.min(pod.maxFuel, pod.fuel + amount);
 }
 
+/**
+ * Siphon colony energy into wing fuel at the dock.
+ * Returns energy spent. No free refill — sky motes power expeditions.
+ */
+export function refuelWingFromEnergy(
+  pod: WingPod,
+  energyPool: { energy: number },
+  maxSpend: number,
+): number {
+  if (pod.fuel >= pod.maxFuel || energyPool.energy <= 0 || maxSpend <= 0) {
+    return 0;
+  }
+  const room = pod.maxFuel - pod.fuel;
+  const spend = Math.min(room, energyPool.energy, maxSpend);
+  energyPool.energy -= spend;
+  pod.fuel += spend;
+  return spend;
+}
+
 /** Kick for hunting. */
 export function pokeWingPod(pod: WingPod, dvx: number, dvy: number, dvz: number): void {
   if (!pod.mounted) return;

@@ -36,7 +36,14 @@ import type { Pond } from './ponds';
 import { scoopWaterToInventory, tryCapturePond } from './ponds';
 import { createRng, type Rng } from './rng';
 import { nearestActiveMote, tryCollectMote, type EnergyMote } from './motes';
-import { depositFood, takeFood } from './resources';
+import {
+  depositBark,
+  depositFood,
+  depositWood,
+  takeBark,
+  takeFood,
+  takeWood,
+} from './resources';
 
 export type JobKind =
   | 'idle'
@@ -85,6 +92,8 @@ export interface Tribesperson {
   /** Prefer chaining the same craft for a bit (faster home conversion). */
   streak: number;
   lastCraft: JobKind | null;
+  /** Cumulative craft mastery — biases future job picks. */
+  mastery: Partial<Record<JobKind, number>>;
 }
 
 const NAMES = [
@@ -125,6 +134,10 @@ const ROLE_BIAS: Record<string, Partial<Record<JobKind, number>>> = {
     waterhaul: 1.3,
   },
 };
+
+function bumpMastery(p: Tribesperson, job: JobKind): void {
+  p.mastery[job] = Math.min(20, (p.mastery[job] ?? 0) + 1);
+}
 
 function craftStreakCap(colony: ColonyState, base: number): number {
   return base + (colony.energy > 25 ? 4 : colony.energy > 12 ? 2 : 0);
@@ -172,6 +185,7 @@ export function createTribe(
       lastZ: spawn.z,
       streak: 0,
       lastCraft: null,
+      mastery: {},
     });
   }
   return tribe;
@@ -189,9 +203,13 @@ export function kickstartTribeJobs(
   }
 }
 
-/** Two beds per finished hut, plus the founding crew's tents. */
+/** Two beds per finished hut level, plus the founding crew's tents. */
 export function tribeCapacity(colony: ColonyState): number {
-  return 10 + colony.huts.filter((h) => h.done).length * 2;
+  const beds = colony.huts.reduce(
+    (a, h) => a + (h.done ? 2 * h.level : 0),
+    0,
+  );
+  return 10 + beds;
 }
 
 /** Deterministic member factory — name/role/color derive from id. */
@@ -225,6 +243,7 @@ export function createTribespersonAt(
     lastZ: z,
     streak: 0,
     lastCraft: null,
+    mastery: {},
   };
 }
 
@@ -465,6 +484,7 @@ function pickJob(
   const bias = ROLE_BIAS[p.role] ?? {};
   const fire = ctx.fire;
   const forageMul = ctx.forageMul ?? 1;
+  const masteryOf = (job: JobKind) => 1 + Math.min(0.55, (p.mastery[job] ?? 0) * 0.04);
 
   type Cand = { job: JobKind; score: number };
   const cands: Cand[] = [];
@@ -477,47 +497,71 @@ function pickJob(
     });
   }
 
-  if (pressure.needMine > 0) {
+  if (pressure.needMine > 0 || pressure.needWood > 0.2) {
     cands.push({
       job: 'mine',
-      score: (0.55 + pressure.needMine) * (bias.mine ?? 1) + 0.35,
+      score:
+        (0.55 + pressure.needMine + pressure.needWood * 0.5) *
+          (bias.mine ?? 1) *
+          masteryOf('mine') +
+        0.35,
     });
   }
   // Forage only when stores are actually lean — don't stall the tip conversion
   if (pressure.needFood > 0.35 || p.hunger < 48) {
     cands.push({
       job: 'forage',
-      score: (0.2 + pressure.needFood * 0.7) * (bias.forage ?? 1) * forageMul,
+      score:
+        (0.2 + pressure.needFood * 0.7) *
+        (bias.forage ?? 1) *
+        forageMul *
+        masteryOf('forage'),
     });
   }
   if (pressure.needPaths > 0) {
     cands.push({
       job: 'pave',
-      score: (0.4 + pressure.needPaths) * (bias.pave ?? 1) + 0.2,
+      score:
+        (0.4 + pressure.needPaths) * (bias.pave ?? 1) * masteryOf('pave') + 0.2,
     });
   }
   if (pressure.needPlaza > 0) {
     cands.push({
       job: 'plaza',
-      score: (0.45 + pressure.needPlaza) * (bias.plaza ?? 1) + 0.25,
+      score:
+        (0.45 + pressure.needPlaza) *
+          (bias.plaza ?? 1) *
+          masteryOf('plaza') +
+        0.25,
     });
   }
   if (pressure.needGarden > 0) {
     cands.push({
       job: 'garden',
-      score: (0.42 + pressure.needGarden) * (bias.garden ?? 1) + 0.2,
+      score:
+        (0.42 + pressure.needGarden) *
+          (bias.garden ?? 1) *
+          masteryOf('garden') +
+        0.2,
     });
   }
-  if (pressure.needHuts > 0) {
+  if (pressure.needHuts > 0 || pressure.needUpgrade > 0) {
     cands.push({
       job: 'build',
-      score: (0.5 + pressure.needHuts) * (bias.build ?? 1) + 0.3,
+      score:
+        (0.5 + pressure.needHuts + pressure.needUpgrade * 0.6) *
+          (bias.build ?? 1) *
+          masteryOf('build') +
+        0.3,
     });
   }
   if (pressure.needGather > 0.15 && ctx.motes?.some((m) => m.alive)) {
     cands.push({
       job: 'gather',
-      score: (0.35 + pressure.needGather) * (bias.gather ?? 1),
+      score:
+        (0.35 + pressure.needGather) *
+        (bias.gather ?? 1) *
+        masteryOf('gather'),
     });
   }
   if (pressure.needCistern > 0 && colony.stockpile.food > 4) {
@@ -872,6 +916,7 @@ function actAtTarget(
     if (got.energy > 0) {
       colony.energy += got.energy;
       p.intent = 'banked sky-mote energy';
+      bumpMastery(p, 'gather');
     }
     p.streak++;
     const next = nearestActiveMote(ctx.motes, p.body.x, p.body.y, p.body.z, 24);
@@ -892,6 +937,13 @@ function actAtTarget(
     if (dug.ok && (dug.foodGained ?? 0) > 0) {
       p.carryingFood += dug.foodGained ?? 0;
     }
+    if (dug.ok && dug.block === Block.Bark) depositBark(colony.stockpile, 1);
+    if (dug.ok && dug.block === Block.Wood) depositWood(colony.stockpile, 1);
+    // Cleared foliage also yields a scrap of bark for paths
+    if (dug.ok && dug.block === Block.Foliage && rng() < 0.35) {
+      depositBark(colony.stockpile, 1);
+    }
+    bumpMastery(p, 'mine');
     p.streak++;
     // Haul leaf-food once arms are full — then back to clearing
     if (p.carryingFood >= 4) {
@@ -922,10 +974,13 @@ function actAtTarget(
   }
 
   if (p.job === 'pave' && p.workCell) {
+    // Paths prefer bark from the stockpile; fall back to foliage-in-place
+    if (colony.stockpile.bark > 0) takeBark(colony.stockpile, 1);
     pavePathCell(body, p.workCell.x, p.workCell.y, p.workCell.z);
     if (spendCraftBoost(colony, rng)) {
       pavePathCell(body, p.workCell.x, p.workCell.y, p.workCell.z);
     }
+    bumpMastery(p, 'pave');
     p.streak++;
     const next = nearestQueued(colony.pathQueue, p);
     if (next && dist(p, next) < 7 && p.streak < 12) {
@@ -941,7 +996,9 @@ function actAtTarget(
   }
 
   if (p.job === 'plaza' && p.workCell) {
+    if (colony.stockpile.bark > 0) takeBark(colony.stockpile, 1);
     pavePathCell(body, p.workCell.x, p.workCell.y, p.workCell.z);
+    bumpMastery(p, 'plaza');
     p.streak++;
     const next = nearestQueued(colony.plazaQueue, p);
     if (next && dist(p, next) < 7 && p.streak < 14) {
@@ -959,6 +1016,7 @@ function actAtTarget(
   if (p.job === 'garden' && p.gardenCell) {
     const applied = applyGardenCell(body, p.gardenCell);
     if (applied && p.gardenCell.kind === 'bed') colony.bedsPlanted++;
+    bumpMastery(p, 'garden');
     p.streak++;
     const next = nearestGarden(colony.gardenQueue, p);
     if (next && dist(p, next) < 7 && p.streak < 12) {
@@ -979,14 +1037,23 @@ function actAtTarget(
   if (p.job === 'build') {
     const hut = unfinishedHut(colony);
     if (hut) {
+      const wasUpgrading = hut.upgrading;
+      const prevLevel = hut.level;
+      // Upgrades and walls prefer wood from the ledger
+      if (colony.stockpile.wood > 0) takeWood(colony.stockpile, 1);
       completeHutCell(hut, body);
-      if (hut.queue.length === 0) hut.done = true;
+      bumpMastery(p, 'build');
       p.streak++;
+      if (hut.done && wasUpgrading && hut.level > prevLevel) {
+        p.intent = `finished a level-${hut.level} hut loft`;
+        clearJob(p, colony, body);
+        return;
+      }
       const cell = nextHutCell(hut);
       if (cell && p.streak < 16) {
         p.workCell = cell;
         p.target = standNear(cell.x, cell.y, cell.z, body, xCenter);
-        p.intent = 'raising a hut wall';
+        p.intent = hut.upgrading ? 'raising a hut loft' : 'raising a hut wall';
         return;
       }
     }

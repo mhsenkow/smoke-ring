@@ -41,6 +41,13 @@ export function createTreeVitals(): TreeVitals {
   };
 }
 
+export interface SectorClimate {
+  gasDensity: number;
+  waterAbundance: number;
+  floraRichness: number;
+  faunaRichness: number;
+}
+
 export function tickTreeVitals(
   vitals: TreeVitals,
   colony: ColonyState,
@@ -48,9 +55,14 @@ export function tickTreeVitals(
   dt: number,
   rng: Rng,
   fireCount = 0,
+  climate?: SectorClimate,
 ): VitalsEffects {
-  // Drink from cisterns
-  let drinkWant = 1.2 * dt;
+  const gas = climate?.gasDensity ?? 1;
+  const waterRich = climate?.waterAbundance ?? 0.5;
+  const flora = climate?.floraRichness ?? 0.5;
+
+  // Drink from cisterns (rich sectors drink slower — air holds moisture)
+  let drinkWant = (1.2 - waterRich * 0.35) * dt;
   for (const c of colony.cisterns) {
     if (drinkWant <= 0) break;
     const take = Math.min(c.water, drinkWant);
@@ -60,9 +72,13 @@ export function tickTreeVitals(
   }
   refreshWaterTotal(colony);
 
-  // Thirst scales with thin air (far from median)
+  // Thirst scales with thin air (far from median) and lean gas
   const thin = Math.min(1, Math.abs(vitals.orbitOffset) / 12);
-  vitals.hydration = Math.max(0, vitals.hydration - (0.35 + thin * 0.55) * dt);
+  const gasThin = Math.max(0, 1 - gas);
+  vitals.hydration = Math.max(
+    0,
+    vitals.hydration - (0.35 + thin * 0.55 + gasThin * 0.25 - waterRich * 0.12) * dt,
+  );
 
   if (fireCount > 0) {
     vitals.integrity = Math.max(0, vitals.integrity - fireCount * 0.055 * dt);
@@ -96,17 +112,21 @@ export function tickTreeVitals(
     );
   }
 
-  // Orbit wander — later steered; for now crises teach the threat
-  vitals.orbitOffset += (rng() - 0.5) * (0.025 + thin * 0.02) * dt;
+  // Orbit wander — lean gas sectors drift harder
+  vitals.orbitOffset +=
+    (rng() - 0.5) * (0.025 + thin * 0.02 + gasThin * 0.015) * dt;
   // Soft pull back toward median so it doesn't run away forever
-  vitals.orbitOffset *= 1 - 0.01 * dt;
+  vitals.orbitOffset *= 1 - (0.01 + gas * 0.008) * dt;
 
   vitals.crisis = pickCrisis(vitals, fireCount, colony);
 
   return {
-    hungerMul: 1 + thin * 0.85 + (vitals.hydration < 20 ? 0.35 : 0),
-    forageMul: Math.max(0.35, 1 - thin * 0.5 - (vitals.hydration < 25 ? 0.25 : 0)),
-    moveMul: Math.max(0.55, 1 - thin * 0.35),
+    hungerMul: 1 + thin * 0.85 + (vitals.hydration < 20 ? 0.35 : 0) + gasThin * 0.2,
+    forageMul: Math.max(
+      0.3,
+      (1 - thin * 0.5 - (vitals.hydration < 25 ? 0.25 : 0)) * (0.7 + flora * 0.5),
+    ),
+    moveMul: Math.max(0.55, 1 - thin * 0.35 - gasThin * 0.1),
     droughtKills,
   };
 }

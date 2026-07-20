@@ -66,7 +66,7 @@ import {
   dismountWingPod,
   mountWingPod,
   previewWingCoast,
-  refuelWingPod,
+  refuelWingFromEnergy,
   tickWingPod,
 } from './sim/wingPod';
 import { aiClient } from './ai/aiClient';
@@ -333,6 +333,7 @@ function main(): void {
   }
   let growthAccum = 0;
   let lastDoneHuts = 0;
+  let lastHutLevels = 0;
 
   const gravArrow = new THREE.ArrowHelper(
     new THREE.Vector3(0, 1, 0),
@@ -673,6 +674,9 @@ function main(): void {
       colonyEnergy: colony.energy,
       colonyTier: colony.tier,
       bedsPlanted: colony.bedsPlanted,
+      stockpileBark: stockpile.bark,
+      stockpileWood: stockpile.wood,
+      stockpileSeeds: stockpile.seeds,
       cisternWater: colony.cisterns.map((c) => c.water),
       vitals: {
         health: vitals.health,
@@ -728,6 +732,9 @@ function main(): void {
     if (typeof d.colonyEnergy === 'number') colony.energy = d.colonyEnergy;
     if (typeof d.colonyTier === 'number') colony.tier = d.colonyTier;
     if (typeof d.bedsPlanted === 'number') colony.bedsPlanted = d.bedsPlanted;
+    if (typeof d.stockpileBark === 'number') stockpile.bark = d.stockpileBark;
+    if (typeof d.stockpileWood === 'number') stockpile.wood = d.stockpileWood;
+    if (typeof d.stockpileSeeds === 'number') stockpile.seeds = d.stockpileSeeds;
     d.cisternWater.forEach((w, i) => {
       if (colony.cisterns[i]) colony.cisterns[i]!.water = w;
     });
@@ -1058,7 +1065,9 @@ function main(): void {
         (wing.mounted ? wing.state.y : player.y) - wing.dockY,
         (wing.mounted ? wing.state.z : player.z) - wing.dockZ,
       );
-      if (dockDist < 7) refuelWingPod(wing, 10 * physicsDt);
+      if (dockDist < 7) {
+        refuelWingFromEnergy(wing, colony, 8 * physicsDt);
+      }
 
       if (wing.mounted) {
         tickWingPod(wing, wingInput, physicsDt);
@@ -1141,6 +1150,12 @@ function main(): void {
           `HOME TIER ${idleFx.tierUp} — the pad dreams bigger: more huts, wider plaza, deeper mine bands`,
         );
       }
+      if (idleFx.plotsSeeded > 0) {
+        flash(`Gardeners sowed ${idleFx.plotsSeeded} new plot${idleFx.plotsSeeded > 1 ? 's' : ''} from seed`);
+      }
+      if (idleFx.upgradesQueued > 0) {
+        flash('Builders raise a hut loft — more beds for newcomers');
+      }
       growthAccum += physicsDt;
       if (growthAccum >= 7) {
         growthAccum = 0;
@@ -1153,20 +1168,29 @@ function main(): void {
         }
       }
       const doneHutsNow = colony.huts.filter((h) => h.done).length;
+      const hutLevels = colony.huts.reduce((a, h) => a + (h.done ? h.level : 0), 0);
       if (doneHutsNow > lastDoneHuts) {
         flash(`Hut finished — ${doneHutsNow}/${colony.huts.length} standing`);
+      } else if (hutLevels > lastHutLevels) {
+        flash(`Hut upgraded — beds for ${tribeCapacity(colony)} on the tuft`);
       }
       lastDoneHuts = doneHutsNow;
+      lastHutLevels = hutLevels;
+
+      const sector = ring.sectors[ring.playerSector]!;
+      const pondChance = 0.006 + sector.waterAbundance * 0.016;
+      const moteChance = 0.01 + sector.floraRichness * 0.02;
+      const preyChance = 0.008 + sector.faunaRichness * 0.018;
 
       tickPonds(ponds, physicsDt);
       tickPondTreePhysics(pondPhysics, ponds, tree.body, tree.xCenter, physicsDt);
       tickTreeWaterFilm(pondPhysics, tree.body, colony, tree.xCenter, physicsDt, rng);
       dripPondsIntoCisterns(ponds, colony, physicsDt);
-      respawnPonds(ponds, rng, PHASE1_TREE.trunkLength, 0.01);
+      respawnPonds(ponds, rng, PHASE1_TREE.trunkLength, pondChance);
       tickMotes(motes, tree.body, colony, tree.xCenter, physicsDt);
-      respawnMotes(motes, rng, PHASE1_TREE.trunkLength, 0.018);
+      respawnMotes(motes, rng, PHASE1_TREE.trunkLength, moteChance);
       tickPrey(prey, physicsDt);
-      respawnPrey(prey, rng, PHASE1_TREE.trunkLength, 0.015);
+      respawnPrey(prey, rng, PHASE1_TREE.trunkLength, preyChance);
 
       if (fireField.size > 0) {
         fireField.tick(tree.body, physicsDt, rng);
@@ -1179,6 +1203,7 @@ function main(): void {
         physicsDt,
         rng,
         fireField.size,
+        sector,
       );
 
       if (shouldTreeSnap(vitals, treeSnap, fireField.size)) {
@@ -1304,8 +1329,12 @@ function main(): void {
             (wing.mounted ? ` · fuel ${wing.fuel.toFixed(0)}/${wing.maxFuel}` : ''),
           `Bag  ${inventorySummary(inventory)}`,
           `Tree  health ${vitals.health.toFixed(0)} hyd ${vitals.hydration.toFixed(0)} integ ${vitals.integrity.toFixed(0)} orbit ${vitals.orbitOffset.toFixed(1)}${treeSnap.snapped ? ' · SNAPPED' : ''}${fireField.size ? ` · FIRE×${fireField.size}` : ''}`,
-          `Colony T${colony.tier} · pop ${tribe.length}/${tribeCapacity(colony)} · food ${stockpile.food} · energy ${colony.energy.toFixed(1)} · beds ${colony.bedsPlanted} · cistern ${colony.waterTotal.toFixed(0)}/${colony.cisterns.reduce((a, c) => a + c.capacity, 0)} · huts ${hutsDone}/${colony.huts.length} · mine ${colony.mineQueue.length} · path ${colony.pathQueue.length} · plaza ${colony.plazaQueue.length} · garden ${colony.gardenQueue.length}`,
-          `Sky  ponds ${pondsAlive}/${ponds.length} (${waterVoxels} H₂O) · tethered ${tethered} · prey ${preyAlive} · motes ${motesAlive} (${motesLodged} lodged) · ${skyTrees.length} trees · ring day ${ring.day}` +
+          `Colony T${colony.tier} · pop ${tribe.length}/${tribeCapacity(colony)} · food ${stockpile.food} · bark ${stockpile.bark} · wood ${stockpile.wood} · seeds ${stockpile.seeds} · energy ${colony.energy.toFixed(1)} · beds ${colony.bedsPlanted} · cistern ${colony.waterTotal.toFixed(0)}/${colony.cisterns.reduce((a, c) => a + c.capacity, 0)} · huts ${hutsDone}/${colony.huts.length}` +
+            (colony.huts.some((h) => h.level > 1)
+              ? ` (L${Math.max(...colony.huts.map((h) => h.level))})`
+              : '') +
+            ` · mine ${colony.mineQueue.length} · path ${colony.pathQueue.length} · plaza ${colony.plazaQueue.length} · garden ${colony.gardenQueue.length}`,
+          `Sky  sector ${ring.playerSector} gas ${ring.sectors[ring.playerSector]!.gasDensity.toFixed(2)} · ponds ${pondsAlive}/${ponds.length} (${waterVoxels} H₂O) · tethered ${tethered} · prey ${preyAlive} · motes ${motesAlive} (${motesLodged} lodged) · ${skyTrees.length} trees · ring day ${ring.day}` +
             (treeSnap.departing?.alive ? ' · drifting half' : ''),
           `Jobs  mine ${stats.mining} gather ${stats.gathering} forage ${stats.foraging} haul ${stats.hauling} pave ${stats.paving} plaza ${stats.plaza} garden ${stats.gardening} build ${stats.building} cistern ${stats.cistern} fire ${stats.firefight} water ${stats.waterhaul}`,
           intentLine,

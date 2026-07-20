@@ -9,6 +9,7 @@ import {
   createGardenPlot,
   createHutSite,
   digCisternAt,
+  enqueueHutUpgrade,
   pathCellsBetween,
   plazaCellsAround,
   type CisternSite,
@@ -16,7 +17,12 @@ import {
   type HutSite,
 } from '../world/blueprints';
 import { sampleDown } from './colonist';
-import { createStockpile, type Stockpile } from './resources';
+import {
+  convertFoodToSeeds,
+  createStockpile,
+  takeSeeds,
+  type Stockpile,
+} from './resources';
 
 export interface ColonyState {
   stockpile: Stockpile;
@@ -356,13 +362,18 @@ export interface IdleTickResult {
   foodGrown: number;
   /** Non-null when the colony just tiered up — flash it. */
   tierUp: number | null;
+  /** Seeds milled from excess food. */
+  seedsMilled: number;
+  /** New garden plots opened from seed spend. */
+  plotsSeeded: number;
+  /** Hut upgrades queued. */
+  upgradesQueued: number;
 }
 
 /**
- * The idle-game heartbeat: gardens grow food on their own, and once the pad
- * has caught up with every goal the colony tiers up and dreams bigger —
- * wider plaza, deeper mine bands, more huts/gardens/cisterns. Work never
- * runs dry; it escalates.
+ * The idle-game heartbeat: gardens grow food, excess food mills into seeds,
+ * seeds open new plots, finished huts upgrade when wood is plentiful, and
+ * goals escalate so work never runs dry.
  */
 export function tickColonyIdle(
   colony: ColonyState,
@@ -384,32 +395,84 @@ export function tickColonyIdle(
     }
   }
 
+  // Excess food → seeds (keeps gardens compounding past the soft cap)
+  let seedsMilled = 0;
+  if (colony.stockpile.food > 80) {
+    const tries = Math.min(3, Math.floor((colony.stockpile.food - 80) / 20));
+    for (let i = 0; i < tries; i++) {
+      seedsMilled += convertFoodToSeeds(colony.stockpile, 8);
+    }
+  }
+
+  // Spend seeds on new garden plots when the queue is thin
+  let plotsSeeded = 0;
+  while (
+    colony.stockpile.seeds >= 2 &&
+    colony.gardenQueue.length < 10 &&
+    plotsSeeded < 2
+  ) {
+    if (takeSeeds(colony.stockpile, 2) < 2) break;
+    const ang = (colony.homePhase + plotsSeeded) * 1.7;
+    const rad = 8 + ((colony.homePhase + plotsSeeded) % 6) * 2;
+    const plot = createGardenPlot(
+      body,
+      colony.stockpile.x,
+      colony.stockpile.y + Math.cos(ang) * rad,
+      colony.stockpile.z + Math.sin(ang) * rad,
+      xCenter,
+    );
+    if (plot.length === 0) {
+      colony.stockpile.seeds += 2; // refund
+      break;
+    }
+    colony.gardenQueue.push(...plot);
+    plotsSeeded++;
+    colony.gardenGoal = Math.max(
+      colony.gardenGoal,
+      Math.ceil(colony.gardenQueue.length / 10) + colony.bedsPlanted / 10,
+    );
+  }
+
+  // Queue hut upgrades when wood is plentiful and base huts stand
+  let upgradesQueued = 0;
+  if (colony.stockpile.wood >= 6) {
+    for (const h of colony.huts) {
+      if (upgradesQueued >= 1) break;
+      if (h.done && !h.upgrading && h.level < 3 && colony.stockpile.wood >= 6) {
+        if (enqueueHutUpgrade(h, body, xCenter)) {
+          colony.stockpile.wood -= 4;
+          upgradesQueued++;
+        }
+      }
+    }
+  }
+
   let tierUp: number | null = null;
   if (readyToTierUp(colony)) {
     colony.tier++;
     tierUp = colony.tier;
-    // Bigger dreams — each tier widens every goal.
     colony.hutGoal += 2;
     colony.gardenGoal += 3;
     colony.cisternGoal += 1;
     colony.plazaRadiusGoal += 4;
     colony.mineRadiusGoal += 5;
-    // Seed the next ring of work immediately so crews swing straight into it.
     expandHomePlan(colony, body, xCenter);
     expandHomePlan(colony, body, xCenter);
   }
 
-  return { foodGrown, tierUp };
+  return { foodGrown, tierUp, seedsMilled, plotsSeeded, upgradesQueued };
 }
 
 function readyToTierUp(colony: ColonyState): boolean {
+  const bedsGoal = Math.max(4, colony.gardenGoal);
   return (
     totalWorkLeft(colony) < 6 &&
     colony.huts.length >= colony.hutGoal &&
     colony.huts.every((h) => h.done) &&
     colony.cisterns.length >= colony.cisternGoal &&
     colony.plazaRadius >= colony.plazaRadiusGoal &&
-    colony.mineRadius >= colony.mineRadiusGoal
+    colony.mineRadius >= colony.mineRadiusGoal &&
+    colony.bedsPlanted >= bedsGoal
   );
 }
 
@@ -469,10 +532,22 @@ export function colonyJobPressure(colony: ColonyState): {
   needGarden: number;
   needMine: number;
   needGather: number;
+  needWood: number;
+  needUpgrade: number;
 } {
   const unfinishedHuts = colony.huts.filter((h) => !h.done && h.queue.length > 0)
     .length;
   const hutWork = unfinishedHuts > 0 ? unfinishedHuts : 0;
+  const upgradeSites = colony.huts.filter(
+    (h) => h.upgrading || (!h.done && h.level >= 1 && h.queue.length > 0 && h.upgrading),
+  ).length;
+  const upgradable =
+    colony.huts.filter((h) => h.done && !h.upgrading && h.level < 3).length > 0 &&
+    colony.stockpile.wood >= 4
+      ? 0.4
+      : upgradeSites > 0
+        ? 0.55
+        : 0;
   return {
     needFood: Math.max(0, 28 - colony.stockpile.food) / 28,
     needPaths: colony.pathQueue.length > 0 ? Math.min(1, 0.2 + colony.pathQueue.length / 40) : 0,
@@ -489,6 +564,12 @@ export function colonyJobPressure(colony: ColonyState): {
     needPlaza: colony.plazaQueue.length > 0 ? Math.min(1, 0.25 + colony.plazaQueue.length / 28) : 0,
     needGarden: colony.gardenQueue.length > 0 ? Math.min(1, 0.25 + colony.gardenQueue.length / 22) : 0,
     needMine: colony.mineQueue.length > 0 ? Math.min(1, 0.3 + colony.mineQueue.length / 30) : 0,
-    needGather: colony.energy < 40 ? Math.min(1, (40 - colony.energy) / 40) : 0,
+    needGather:
+      colony.energy < 55 ? Math.min(1, (55 - colony.energy) / 55) : 0,
+    needWood:
+      colony.stockpile.wood < 8 && colony.mineQueue.length > 0
+        ? Math.min(1, (8 - colony.stockpile.wood) / 8)
+        : 0,
+    needUpgrade: upgradable,
   };
 }

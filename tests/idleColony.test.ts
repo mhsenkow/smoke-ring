@@ -12,7 +12,9 @@ import {
   tribeCapacity,
   tryGrowTribe,
 } from '../src/sim/tribe';
+import { createWingPod, refuelWingFromEnergy } from '../src/sim/wingPod';
 import { generateIntegralTree, PHASE1_TREE } from '../src/world/treeGen';
+import { enqueueHutUpgrade } from '../src/world/blueprints';
 
 describe('idle colony loop', () => {
   it('planted beds grow food passively', () => {
@@ -30,26 +32,74 @@ describe('idle colony loop', () => {
   it('tiers up when all goals are met and dreams bigger', () => {
     const tree = generateIntegralTree({ ...PHASE1_TREE, seed: 'idle-tier' });
     const colony = createColonyState(tree.outTuftSpawn, 10);
-    // Force a "goals all met" state
     colony.hutGoal = 0;
     colony.gardenGoal = 0;
     colony.cisternGoal = 0;
     colony.plazaRadiusGoal = 0;
     colony.mineRadiusGoal = 0;
+    colony.bedsPlanted = 4;
     const fx = tickColonyIdle(colony, tree.body, tree.xCenter, 0.05);
     expect(fx.tierUp).toBe(2);
     expect(colony.tier).toBe(2);
     expect(colony.hutGoal).toBeGreaterThan(0);
     expect(colony.mineRadiusGoal).toBeGreaterThan(0);
-    // Tier-up seeds fresh work immediately
     expect(totalWorkLeft(colony)).toBeGreaterThan(0);
+  });
+
+  it('mills excess food into seeds and opens garden plots', () => {
+    const tree = generateIntegralTree({ ...PHASE1_TREE, seed: 'idle-seeds' });
+    const colony = createColonyState(tree.outTuftSpawn, 120);
+    colony.stockpile.food = 120;
+    let milled = 0;
+    let plots = 0;
+    for (let i = 0; i < 40; i++) {
+      const fx = tickColonyIdle(colony, tree.body, tree.xCenter, 0.5);
+      milled += fx.seedsMilled;
+      plots += fx.plotsSeeded;
+    }
+    expect(milled + plots).toBeGreaterThan(0);
+  });
+
+  it('upgraded huts raise population capacity', () => {
+    const tree = generateIntegralTree({ ...PHASE1_TREE, seed: 'idle-cap' });
+    const colony = createColonyState(tree.outTuftSpawn, 40);
+    bootstrapColonyPlan(colony, tree.body, tree.xCenter);
+    for (const h of colony.huts.slice(0, 2)) {
+      h.queue.length = 0;
+      h.done = true;
+      h.level = 2;
+    }
+    expect(tribeCapacity(colony)).toBe(18);
+  });
+
+  it('queues hut upgrades when wood is plentiful', () => {
+    const tree = generateIntegralTree({ ...PHASE1_TREE, seed: 'idle-up' });
+    const colony = createColonyState(tree.outTuftSpawn, 40);
+    bootstrapColonyPlan(colony, tree.body, tree.xCenter);
+    const hut = colony.huts[0]!;
+    hut.queue.length = 0;
+    hut.done = true;
+    hut.level = 1;
+    colony.stockpile.wood = 20;
+    const fx = tickColonyIdle(colony, tree.body, tree.xCenter, 0.05);
+    expect(fx.upgradesQueued).toBeGreaterThan(0);
+    expect(hut.upgrading || hut.queue.length > 0).toBe(true);
+  });
+
+  it('wing pod drinks colony energy at the dock', () => {
+    const wing = createWingPod({ x: 0, y: 0, z: 0 });
+    wing.fuel = 10;
+    const pool = { energy: 20 };
+    const spent = refuelWingFromEnergy(wing, pool, 5);
+    expect(spent).toBe(5);
+    expect(wing.fuel).toBe(15);
+    expect(pool.energy).toBe(15);
   });
 
   it('food surplus + finished huts attract newcomers up to capacity', () => {
     const tree = generateIntegralTree({ ...PHASE1_TREE, seed: 'idle-grow' });
     const colony = createColonyState(tree.outTuftSpawn, 100);
     bootstrapColonyPlan(colony, tree.body, tree.xCenter);
-    // Finish two huts by force
     for (const h of colony.huts.slice(0, 2)) {
       h.queue.length = 0;
       h.done = true;
@@ -64,7 +114,6 @@ describe('idle colony loop', () => {
     }
     expect(tribe.length).toBeGreaterThan(before);
     expect(tribe.length).toBeLessThanOrEqual(cap);
-    // Growth costs food
     expect(colony.stockpile.food).toBeLessThan(100);
   });
 
@@ -74,5 +123,18 @@ describe('idle colony loop', () => {
     expect(a.name).toBe(b.name);
     expect(a.role).toBe(b.role);
     expect(a.color).toBe(b.color);
+  });
+
+  it('enqueueHutUpgrade marks a finished hut for loft work', () => {
+    const tree = generateIntegralTree({ ...PHASE1_TREE, seed: 'hut-up' });
+    const colony = createColonyState(tree.outTuftSpawn, 10);
+    bootstrapColonyPlan(colony, tree.body, tree.xCenter);
+    const hut = colony.huts[0]!;
+    hut.queue.length = 0;
+    hut.done = true;
+    expect(enqueueHutUpgrade(hut, tree.body, tree.xCenter)).toBe(true);
+    expect(hut.upgrading).toBe(true);
+    expect(hut.done).toBe(false);
+    expect(hut.queue.length).toBeGreaterThan(0);
   });
 });

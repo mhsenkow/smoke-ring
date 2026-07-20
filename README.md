@@ -50,6 +50,10 @@ No game engine. Sim is DOM-free and testable headless.
 
 Beyond the phase plan: **pond ↔ trunk water physics** (tidal cling, bark splash, dripping film that soaks into cisterns) and **energy motes** (golden sky drift that lodges in foliage, feeds colony energy, boosts tree vigor and craft speed).
 
+### Idle colony compounding
+
+The tuft runs as a mild idle game: gardens grow food from planted beds; excess food mills into **seeds** that open new plots; mining banks **bark/wood** spent on paths and hut lofts; finished huts **upgrade** (levels 1–3) for more beds; population grows into that capacity; when every goal is met the colony **tiers up** and dreams bigger. Wing-pod fuel comes from colony energy at the dock (no free refill). Your ring sector’s gas/water/flora softens vitals and sky respawns.
+
 ---
 
 ## Dev

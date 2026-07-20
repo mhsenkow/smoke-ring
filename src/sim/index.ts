@@ -63,6 +63,13 @@ export {
   createStockpile,
   depositFood,
   takeFood,
+  depositWood,
+  takeWood,
+  depositBark,
+  takeBark,
+  depositSeeds,
+  takeSeeds,
+  convertFoodToSeeds,
   type Stockpile,
 } from './resources';
 export {
@@ -103,6 +110,7 @@ export {
   tickTreeVitals,
   type TreeVitals,
   type VitalsEffects,
+  type SectorClimate,
 } from './treeVitals';
 export {
   assignSnapMomenta,
@@ -136,6 +144,8 @@ export {
   dismountWingPod,
   tickWingPod,
   previewWingCoast,
+  refuelWingPod,
+  refuelWingFromEnergy,
   type WingPod,
 } from './wingPod';
 export {
