@@ -1,5 +1,7 @@
 # The Smoke Ring
 
+![The Smoke Ring — integral trees and floating ponds in the gas torus](docs/screenshot.png)
+
 A real-time voxel strategy sim set inside a gas torus orbiting a neutron star — a sky with no ground, where hundred-kilometer trees, floating water spheres, and drifting jungles obey orbital mechanics disguised as folk wisdom:
 
 > *East takes you Out, Out takes you West, West takes you In, In takes you East.*
