@@ -34,6 +34,21 @@ export {
   type LocomotionMode,
 } from './colonist';
 export {
+  spawnMoteField,
+  tickMotes,
+  respawnMotes,
+  tryCollectMote,
+  nearestActiveMote,
+  type EnergyMote,
+} from './motes';
+export {
+  createPondPhysics,
+  tickPondTreePhysics,
+  tickTreeWaterFilm,
+  type PondPhysicsState,
+  type PondTreeFx,
+} from './pondPhysics';
+export {
   createTribe,
   kickstartTribeJobs,
   stepTribesperson,

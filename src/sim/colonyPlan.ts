@@ -35,6 +35,8 @@ export interface ColonyState {
   mineRadius: number;
   mineRadiusGoal: number;
   waterTotal: number;
+  /** Branch energy from sky motes — powers faster build + tree vigor. */
+  energy: number;
   homePhase: number;
 }
 
@@ -58,6 +60,7 @@ export function createColonyState(
     mineRadius: 0,
     mineRadiusGoal: 16,
     waterTotal: 0,
+    energy: 0,
     homePhase: 0,
   };
 }
@@ -391,18 +394,27 @@ export function colonyJobPressure(colony: ColonyState): {
   needPlaza: number;
   needGarden: number;
   needMine: number;
+  needGather: number;
 } {
-  const unfinishedHuts = colony.huts.filter((h) => !h.done).length;
+  const unfinishedHuts = colony.huts.filter((h) => !h.done && h.queue.length > 0)
+    .length;
+  const hutWork = unfinishedHuts > 0 ? unfinishedHuts : 0;
   return {
-    needFood: Math.max(0, 45 - colony.stockpile.food) / 45,
-    needPaths: Math.min(1, colony.pathQueue.length / 40),
-    needHuts: unfinishedHuts / Math.max(1, colony.hutGoal),
+    needFood: Math.max(0, 28 - colony.stockpile.food) / 28,
+    needPaths: colony.pathQueue.length > 0 ? Math.min(1, 0.2 + colony.pathQueue.length / 40) : 0,
+    needHuts:
+      hutWork > 0
+        ? Math.min(1, 0.35 + hutWork / Math.max(1, colony.hutGoal))
+        : colony.huts.filter((h) => !h.done).length > 0
+          ? 0.25
+          : 0,
     needCistern:
       colony.cisterns.length < colony.cisternGoal
         ? (colony.cisternGoal - colony.cisterns.length) / colony.cisternGoal
         : 0,
-    needPlaza: Math.min(1, colony.plazaQueue.length / 28),
-    needGarden: Math.min(1, colony.gardenQueue.length / 22),
-    needMine: Math.min(1, colony.mineQueue.length / 30),
+    needPlaza: colony.plazaQueue.length > 0 ? Math.min(1, 0.25 + colony.plazaQueue.length / 28) : 0,
+    needGarden: colony.gardenQueue.length > 0 ? Math.min(1, 0.25 + colony.gardenQueue.length / 22) : 0,
+    needMine: colony.mineQueue.length > 0 ? Math.min(1, 0.3 + colony.mineQueue.length / 30) : 0,
+    needGather: colony.energy < 40 ? Math.min(1, (40 - colony.energy) / 40) : 0,
   };
 }

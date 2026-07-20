@@ -14,7 +14,7 @@ import {
   pavePathCell,
   type GardenWorkCell,
 } from '../world/blueprints';
-import { isHarvestable } from '../world/voxels';
+import { Block, isHarvestable } from '../world/voxels';
 import {
   createColonist,
   sampleDown,
@@ -35,6 +35,7 @@ import type { FireField } from './fire';
 import type { Pond } from './ponds';
 import { scoopWaterToInventory, tryCapturePond } from './ponds';
 import { createRng, type Rng } from './rng';
+import { nearestActiveMote, tryCollectMote, type EnergyMote } from './motes';
 import { depositFood, takeFood } from './resources';
 
 export type JobKind =
@@ -49,11 +50,13 @@ export type JobKind =
   | 'cistern'
   | 'firefight'
   | 'waterhaul'
-  | 'mine';
+  | 'mine'
+  | 'gather';
 
 export interface TribeContext {
   fire?: FireField;
   ponds?: Pond[];
+  motes?: EnergyMote[];
   forageMul?: number;
   hungerMul?: number;
 }
@@ -108,8 +111,8 @@ const ROLE_BIAS: Record<string, Partial<Record<JobKind, number>>> = {
   Hunter: { forage: 1.5, haul: 1.1, firefight: 1.1, mine: 0.9 },
   Builder: { build: 1.8, cistern: 1.2, plaza: 1.15, pave: 1.0, firefight: 1.3, mine: 1.0 },
   Paver: { pave: 1.7, plaza: 1.65, garden: 0.9, firefight: 1.2, mine: 1.1 },
-  Gardener: { garden: 1.9, forage: 1.1, plaza: 1.0, waterhaul: 1.2, mine: 0.85 },
-  Miner: { mine: 2.0, plaza: 1.2, pave: 1.1, forage: 1.0, build: 0.9 },
+  Gardener: { garden: 1.9, forage: 1.1, plaza: 1.0, waterhaul: 1.2, mine: 0.85, gather: 1.15 },
+  Miner: { mine: 2.0, plaza: 1.2, pave: 1.1, forage: 1.0, build: 0.9, gather: 0.85 },
   Cook: { haul: 1.3, eat: 1.2, forage: 1.1, garden: 1.05, waterhaul: 1.15 },
   Grad: {
     build: 1.3,
@@ -117,10 +120,21 @@ const ROLE_BIAS: Record<string, Partial<Record<JobKind, number>>> = {
     plaza: 1.2,
     garden: 1.15,
     mine: 1.25,
+    gather: 1.2,
     firefight: 1.4,
     waterhaul: 1.3,
   },
 };
+
+function craftStreakCap(colony: ColonyState, base: number): number {
+  return base + (colony.energy > 25 ? 4 : colony.energy > 12 ? 2 : 0);
+}
+
+function spendCraftBoost(colony: ColonyState, rng: Rng): boolean {
+  if (colony.energy < 6 || rng() > 0.42) return false;
+  colony.energy -= 0.8;
+  return true;
+}
 
 export function createTribe(
   spawn: { x: number; y: number; z: number },
@@ -200,20 +214,37 @@ export function stepTribesperson(
   p.hunger = Math.max(0, p.hunger - dt * 0.95 * hungerMul);
   if (p.jumpCooldown > 0) p.jumpCooldown = Math.max(0, p.jumpCooldown - dt);
 
-  // Stuck → jitter + jump
+  // Stuck → warp to the work stand, then re-cling (don't abandon craft so easily)
   const moved = Math.hypot(
     p.body.x - p.lastX,
     p.body.y - p.lastY,
     p.body.z - p.lastZ,
   );
-  if (p.target && moved < 0.05) {
+  if (p.target && moved < 0.04) {
     p.stuckTimer += dt;
-    if (p.stuckTimer > 1.6) {
-      clearJob(p, true);
-      p.stuckTimer = 0;
-      p.body.y += (rng() - 0.5) * 0.8;
-      p.body.z += (rng() - 0.5) * 0.8;
-      snapToGround(p.body, body, xCenter, 2);
+    if (p.stuckTimer > 1.1) {
+      const craft =
+        p.job === 'mine' ||
+        p.job === 'pave' ||
+        p.job === 'plaza' ||
+        p.job === 'garden' ||
+        p.job === 'build';
+      if (craft && p.target) {
+        p.body.x = p.target.x;
+        p.body.y = p.target.y;
+        p.body.z = p.target.z;
+        p.body.vx = 0;
+        p.body.vy = 0;
+        p.body.vz = 0;
+        snapToGround(p.body, body, xCenter, 3);
+        p.stuckTimer = 0;
+      } else {
+        clearJob(p, colony, body, true);
+        p.stuckTimer = 0;
+        p.body.y += (rng() - 0.5) * 0.8;
+        p.body.z += (rng() - 0.5) * 0.8;
+        snapToGround(p.body, body, xCenter, 2);
+      }
     }
   } else {
     p.stuckTimer = 0;
@@ -223,21 +254,21 @@ export function stepTribesperson(
   p.lastZ = p.body.z;
 
   // Keep feeding conversion work — tip never goes quiet
-  if (totalWorkLeft(colony) < 18) {
+  if (totalWorkLeft(colony) < 40) {
     expandHomePlan(colony, body, xCenter);
   }
 
   // Urgent eat
-  if (p.hunger < 32) {
+  if (p.hunger < 28) {
     if (p.carryingFood > 0) {
       p.carryingFood -= 1;
       p.hunger = Math.min(100, p.hunger + 30);
-      clearJob(p);
+      clearJob(p, colony, body);
     } else if (colony.stockpile.food > 0) {
       if (dist(p, colony.stockpile) < 2.2) {
         if (takeFood(colony.stockpile, 1) > 0) {
           p.hunger = Math.min(100, p.hunger + 30);
-          clearJob(p);
+          clearJob(p, colony, body);
         }
       } else {
         p.job = 'eat';
@@ -253,11 +284,29 @@ export function stepTribesperson(
     }
   }
 
-  if (p.job === 'idle' && !p.target) {
+  // Idle stroll is not a job — cancel it if real work exists
+  if (
+    p.job === 'idle' &&
+    p.target &&
+    totalWorkLeft(colony) > 0 &&
+    p.intent.includes('stroll')
+  ) {
+    p.target = null;
+  }
+
+  if (p.job === 'idle') {
     pickJob(p, body, colony, xCenter, rng, ctx);
   }
 
-  if (p.target && dist(p, p.target) < 1.55) {
+  const arriveR =
+    p.job === 'mine' ||
+    p.job === 'pave' ||
+    p.job === 'plaza' ||
+    p.job === 'garden' ||
+    p.job === 'build'
+      ? 2.35
+      : 1.55;
+  if (p.target && dist(p, p.target) < arriveR) {
     actAtTarget(p, body, colony, xCenter, rng, ctx);
   }
 
@@ -269,7 +318,8 @@ export function stepTribesperson(
       p.job === 'pave' ||
       p.job === 'plaza' ||
       p.job === 'garden' ||
-      p.job === 'build';
+      p.job === 'build' ||
+      p.job === 'gather';
     steerToward(p.body, body, p.target, xCenter, dt, {
       speedMul: busy ? 1.2 : 1.0,
       jump: wantJump,
@@ -358,43 +408,50 @@ function pickJob(
     });
   }
 
-  if (pressure.needMine > 0.04) {
+  if (pressure.needMine > 0) {
     cands.push({
       job: 'mine',
-      score: (0.4 + pressure.needMine) * (bias.mine ?? 1),
+      score: (0.55 + pressure.needMine) * (bias.mine ?? 1) + 0.35,
     });
   }
-  if (pressure.needFood > 0.12 || p.hunger < 55) {
+  // Forage only when stores are actually lean — don't stall the tip conversion
+  if (pressure.needFood > 0.35 || p.hunger < 48) {
     cands.push({
       job: 'forage',
-      score: (0.35 + pressure.needFood) * (bias.forage ?? 1) * forageMul,
+      score: (0.2 + pressure.needFood * 0.7) * (bias.forage ?? 1) * forageMul,
     });
   }
-  if (pressure.needPaths > 0.04) {
+  if (pressure.needPaths > 0) {
     cands.push({
       job: 'pave',
-      score: (0.28 + pressure.needPaths) * (bias.pave ?? 1),
+      score: (0.4 + pressure.needPaths) * (bias.pave ?? 1) + 0.2,
     });
   }
-  if (pressure.needPlaza > 0.04) {
+  if (pressure.needPlaza > 0) {
     cands.push({
       job: 'plaza',
-      score: (0.32 + pressure.needPlaza) * (bias.plaza ?? 1),
+      score: (0.45 + pressure.needPlaza) * (bias.plaza ?? 1) + 0.25,
     });
   }
-  if (pressure.needGarden > 0.04) {
+  if (pressure.needGarden > 0) {
     cands.push({
       job: 'garden',
-      score: (0.3 + pressure.needGarden) * (bias.garden ?? 1),
+      score: (0.42 + pressure.needGarden) * (bias.garden ?? 1) + 0.2,
     });
   }
-  if (pressure.needHuts > 0.04) {
+  if (pressure.needHuts > 0) {
     cands.push({
       job: 'build',
-      score: (0.34 + pressure.needHuts) * (bias.build ?? 1),
+      score: (0.5 + pressure.needHuts) * (bias.build ?? 1) + 0.3,
     });
   }
-  if (pressure.needCistern > 0.05 && colony.stockpile.food > 6) {
+  if (pressure.needGather > 0.15 && ctx.motes?.some((m) => m.alive)) {
+    cands.push({
+      job: 'gather',
+      score: (0.35 + pressure.needGather) * (bias.gather ?? 1),
+    });
+  }
+  if (pressure.needCistern > 0 && colony.stockpile.food > 4) {
     cands.push({
       job: 'cistern',
       score: (0.22 + pressure.needCistern) * (bias.cistern ?? 1),
@@ -418,8 +475,7 @@ function pickJob(
   // Streak: keep converting the tip — long craft runs feel like a living crew
   if (p.lastCraft && p.streak > 0 && p.streak < 14 && !(fire && fire.size > 3)) {
     if (cands.some((c) => c.job === p.lastCraft)) {
-      assignJob(p, p.lastCraft, body, colony, xCenter, rng, ctx);
-      return;
+      if (tryAssignJob(p, p.lastCraft, body, colony, xCenter, rng, ctx)) return;
     }
     p.streak = 0;
     p.lastCraft = null;
@@ -427,7 +483,7 @@ function pickJob(
 
   if (cands.length === 0) {
     // Rare idle stroll only when the tip truly has nothing queued
-    if (totalWorkLeft(colony) === 0 && rng() < 0.2) {
+    if (totalWorkLeft(colony) === 0 && rng() < 0.15) {
       const ang = rng() * Math.PI * 2;
       const rad = 2 + rng() * 5;
       p.job = 'idle';
@@ -444,11 +500,27 @@ function pickJob(
   }
 
   cands.sort((a, b) => b.score - a.score);
-  let choice = cands[0]!;
-  if (cands.length > 1 && rng() < 0.25 && choice.job !== 'firefight') {
-    choice = cands[1]!;
+  for (let i = 0; i < cands.length; i++) {
+    const choice = cands[i]!;
+    // Small chance to take 2nd pick for variety — but never skip firefight #1
+    if (i === 0 && cands.length > 1 && rng() < 0.18 && choice.job !== 'firefight') {
+      if (tryAssignJob(p, cands[1]!.job, body, colony, xCenter, rng, ctx)) return;
+    }
+    if (tryAssignJob(p, choice.job, body, colony, xCenter, rng, ctx)) return;
   }
-  assignJob(p, choice.job, body, colony, xCenter, rng, ctx);
+}
+
+function tryAssignJob(
+  p: Tribesperson,
+  job: JobKind,
+  body: VoxelBodyStore,
+  colony: ColonyState,
+  xCenter: number,
+  rng: Rng,
+  ctx: TribeContext = {},
+): boolean {
+  assignJob(p, job, body, colony, xCenter, rng, ctx);
+  return p.job === job && p.target !== null;
 }
 
 function assignJob(
@@ -507,9 +579,21 @@ function assignJob(
     return;
   }
 
+  if (job === 'gather' && ctx.motes) {
+    const m = nearestActiveMote(ctx.motes, p.body.x, p.body.y, p.body.z, 32);
+    if (!m) return;
+    p.job = 'gather';
+    p.lastCraft = 'gather';
+    p.intent = m.lodged ? 'harvesting lodged sky-motes' : 'chasing branch energy';
+    p.target = standNear(m.state.x, m.state.y, m.state.z, body, xCenter);
+    return;
+  }
+
   if (job === 'mine') {
+    pruneDeadMineCells(colony, body);
     const cell = nearestQueued(colony.mineQueue, p);
     if (!cell) return;
+    popQueued(colony.mineQueue, cell); // claim — others won't pile on
     p.job = 'mine';
     p.lastCraft = 'mine';
     p.intent = 'clearing wild canopy';
@@ -521,6 +605,7 @@ function assignJob(
   if (job === 'pave') {
     const cell = nearestQueued(colony.pathQueue, p);
     if (!cell) return;
+    popQueued(colony.pathQueue, cell);
     p.job = 'pave';
     p.lastCraft = 'pave';
     p.intent = 'laying a bark path';
@@ -532,6 +617,7 @@ function assignJob(
   if (job === 'plaza') {
     const cell = nearestQueued(colony.plazaQueue, p);
     if (!cell) return;
+    popQueued(colony.plazaQueue, cell);
     p.job = 'plaza';
     p.lastCraft = 'plaza';
     p.intent = 'smoothing the home plaza';
@@ -543,6 +629,7 @@ function assignJob(
   if (job === 'garden') {
     const cell = nearestGarden(colony.gardenQueue, p);
     if (!cell) return;
+    popGarden(colony.gardenQueue, cell);
     p.job = 'garden';
     p.lastCraft = 'garden';
     p.intent =
@@ -608,7 +695,7 @@ function actAtTarget(
       p.target = standNear(next.x, next.y, next.z, body, xCenter);
       return;
     }
-    clearJob(p);
+    clearJob(p, colony, body);
     return;
   }
 
@@ -624,7 +711,7 @@ function actAtTarget(
       }
       p.carryingWater = left;
       colony.waterTotal = colony.cisterns.reduce((a, c) => a + c.water, 0);
-      clearJob(p);
+      clearJob(p, colony, body);
       return;
     }
     if (ctx.ponds) {
@@ -646,11 +733,11 @@ function actAtTarget(
       // tryCapture also works for cistern pour directly
       const poured = tryCapturePond(ctx.ponds, colony, p.body.x, p.body.y, p.body.z);
       if (poured.liters > 0) {
-        clearJob(p);
+        clearJob(p, colony, body);
         return;
       }
     }
-    clearJob(p);
+    clearJob(p, colony, body);
     return;
   }
 
@@ -685,7 +772,7 @@ function actAtTarget(
       depositFood(colony.stockpile, p.carryingFood);
       p.carryingFood = 0;
     }
-    clearJob(p);
+    clearJob(p, colony, body);
     return;
   }
 
@@ -693,13 +780,32 @@ function actAtTarget(
     if (takeFood(colony.stockpile, 1) > 0) {
       p.hunger = Math.min(100, p.hunger + 30);
     }
-    clearJob(p);
+    clearJob(p, colony, body);
+    return;
+  }
+
+  if (p.job === 'gather' && ctx.motes) {
+    const got = tryCollectMote(ctx.motes, p.body.x, p.body.y, p.body.z, 6);
+    if (got.energy > 0) {
+      colony.energy += got.energy;
+      p.intent = 'banked sky-mote energy';
+    }
+    p.streak++;
+    const next = nearestActiveMote(ctx.motes, p.body.x, p.body.y, p.body.z, 24);
+    if (next && p.streak < 10) {
+      p.target = standNear(next.state.x, next.state.y, next.state.z, body, xCenter);
+      p.intent = next.lodged ? 'harvesting lodged sky-motes' : 'chasing branch energy';
+      return;
+    }
+    clearJob(p, colony, body);
     return;
   }
 
   if (p.job === 'mine' && p.workCell) {
     const dug = digBlock(body, p.workCell.x, p.workCell.y, p.workCell.z);
-    popQueued(colony.mineQueue, p.workCell);
+    if (dug.ok && spendCraftBoost(colony, rng)) {
+      digBlock(body, p.workCell.x, p.workCell.y, p.workCell.z);
+    }
     if (dug.ok && (dug.foodGained ?? 0) > 0) {
       p.carryingFood += dug.foodGained ?? 0;
     }
@@ -718,53 +824,61 @@ function actAtTarget(
       );
       return;
     }
+    pruneDeadMineCells(colony, body);
     const next = nearestQueued(colony.mineQueue, p);
-    if (next && dist(p, next) < 7 && p.streak < 16) {
+    if (next && dist(p, next) < 8 && p.streak < craftStreakCap(colony, 16)) {
+      popQueued(colony.mineQueue, next);
       p.workCell = next;
       p.target = standNear(next.x, next.y, next.z, body, xCenter);
       p.intent = 'clearing wild canopy';
       return;
     }
-    clearJob(p);
+    p.workCell = null;
+    clearJob(p, colony, body);
     return;
   }
 
   if (p.job === 'pave' && p.workCell) {
     pavePathCell(body, p.workCell.x, p.workCell.y, p.workCell.z);
-    popQueued(colony.pathQueue, p.workCell);
+    if (spendCraftBoost(colony, rng)) {
+      pavePathCell(body, p.workCell.x, p.workCell.y, p.workCell.z);
+    }
     p.streak++;
     const next = nearestQueued(colony.pathQueue, p);
-    if (next && dist(p, next) < 6 && p.streak < 12) {
+    if (next && dist(p, next) < 7 && p.streak < 12) {
+      popQueued(colony.pathQueue, next);
       p.workCell = next;
       p.target = standNear(next.x, next.y, next.z, body, xCenter);
       p.intent = 'laying a bark path';
       return;
     }
-    clearJob(p);
+    p.workCell = null;
+    clearJob(p, colony, body);
     return;
   }
 
   if (p.job === 'plaza' && p.workCell) {
     pavePathCell(body, p.workCell.x, p.workCell.y, p.workCell.z);
-    popQueued(colony.plazaQueue, p.workCell);
     p.streak++;
     const next = nearestQueued(colony.plazaQueue, p);
-    if (next && dist(p, next) < 6 && p.streak < 14) {
+    if (next && dist(p, next) < 7 && p.streak < 14) {
+      popQueued(colony.plazaQueue, next);
       p.workCell = next;
       p.target = standNear(next.x, next.y, next.z, body, xCenter);
       p.intent = 'smoothing the home plaza';
       return;
     }
-    clearJob(p);
+    p.workCell = null;
+    clearJob(p, colony, body);
     return;
   }
 
   if (p.job === 'garden' && p.gardenCell) {
     applyGardenCell(body, p.gardenCell);
-    popGarden(colony.gardenQueue, p.gardenCell);
     p.streak++;
     const next = nearestGarden(colony.gardenQueue, p);
-    if (next && dist(p, next) < 6 && p.streak < 12) {
+    if (next && dist(p, next) < 7 && p.streak < 12) {
+      popGarden(colony.gardenQueue, next);
       p.gardenCell = next;
       p.workCell = { x: next.x, y: next.y, z: next.z };
       p.target = standNear(next.x, next.y, next.z, body, xCenter);
@@ -772,7 +886,9 @@ function actAtTarget(
         next.kind === 'bed' ? 'tending a leaf bed' : 'edging a garden plot';
       return;
     }
-    clearJob(p);
+    p.gardenCell = null;
+    p.workCell = null;
+    clearJob(p, colony, body);
     return;
   }
 
@@ -790,7 +906,7 @@ function actAtTarget(
         return;
       }
     }
-    clearJob(p);
+    clearJob(p, colony, body);
     return;
   }
 
@@ -803,15 +919,34 @@ function actAtTarget(
       p.workCell.z,
       xCenter,
     );
-    clearJob(p);
+    clearJob(p, colony, body);
     return;
   }
 
-  clearJob(p);
+  clearJob(p, colony, body);
   void rng;
 }
 
-function clearJob(p: Tribesperson, resetCraft = false): void {
+function clearJob(
+  p: Tribesperson,
+  colony: ColonyState,
+  body?: VoxelBodyStore,
+  resetCraft = false,
+): void {
+  // Return abandoned claimed cells only if the work is still unfinished
+  if (p.job === 'mine' && p.workCell) {
+    if (!body || body.get(p.workCell.x, p.workCell.y, p.workCell.z) === Block.Foliage) {
+      colony.mineQueue.push(p.workCell);
+    }
+  } else if ((p.job === 'pave' || p.job === 'plaza') && p.workCell) {
+    // If still foliage/air-that-needs-bark — pavePathCell is idempotent; only return if not bark yet
+    if (!body || body.get(p.workCell.x, p.workCell.y, p.workCell.z) !== Block.Bark) {
+      if (p.job === 'pave') colony.pathQueue.push(p.workCell);
+      else colony.plazaQueue.push(p.workCell);
+    }
+  } else if (p.job === 'garden' && p.gardenCell) {
+    colony.gardenQueue.push(p.gardenCell);
+  }
   p.job = 'idle';
   p.target = null;
   p.harvestCell = null;
@@ -872,7 +1007,16 @@ function popQueued(
     (c) => c.x === cell.x && c.y === cell.y && c.z === cell.z,
   );
   if (idx >= 0) queue.splice(idx, 1);
-  else queue.shift();
+}
+
+function pruneDeadMineCells(
+  colony: ColonyState,
+  body: VoxelBodyStore,
+): void {
+  if (colony.mineQueue.length === 0) return;
+  colony.mineQueue = colony.mineQueue.filter(
+    (c) => body.get(c.x, c.y, c.z) === Block.Foliage,
+  );
 }
 
 function popGarden(queue: GardenWorkCell[], cell: GardenWorkCell): void {
@@ -989,6 +1133,7 @@ export function tribeStats(tribe: Tribesperson[]): {
   firefight: number;
   waterhaul: number;
   mining: number;
+  gathering: number;
 } {
   const counts = {
     count: tribe.length,
@@ -1004,6 +1149,7 @@ export function tribeStats(tribe: Tribesperson[]): {
     firefight: 0,
     waterhaul: 0,
     mining: 0,
+    gathering: 0,
   };
   let hunger = 0;
   for (const p of tribe) {
@@ -1019,6 +1165,7 @@ export function tribeStats(tribe: Tribesperson[]): {
     if (p.job === 'firefight') counts.firefight++;
     if (p.job === 'waterhaul') counts.waterhaul++;
     if (p.job === 'mine') counts.mining++;
+    if (p.job === 'gather') counts.gathering++;
   }
   counts.avgHunger = tribe.length ? hunger / tribe.length : 0;
   return counts;

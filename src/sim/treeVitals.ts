@@ -76,6 +76,16 @@ export function tickTreeVitals(
     vitals.integrity = Math.min(100, vitals.integrity + 0.05 * dt);
   }
 
+  // Branch energy → tree vigor (motes lodged in foliage feed the bole)
+  if (colony.energy > 0) {
+    const spend = Math.min(colony.energy, 0.12 * dt);
+    colony.energy -= spend;
+    vitals.health = Math.min(100, vitals.health + spend * 0.35);
+    if (vitals.hydration < 70) {
+      vitals.hydration = Math.min(100, vitals.hydration + spend * 0.25);
+    }
+  }
+
   let droughtKills = 0;
   const droughtRate = vitals.hydration < 15 ? 0.7 : vitals.hydration < 25 ? 0.4 : 0;
   if (droughtRate > 0 && rng() < droughtRate * dt) {

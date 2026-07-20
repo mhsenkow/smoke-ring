@@ -90,6 +90,47 @@ export class PreyRenderer {
   }
 }
 
+export class MoteRenderer {
+  readonly group = new THREE.Group();
+  private readonly meshes = new Map<number, THREE.Mesh>();
+
+  constructor() {
+    this.group.name = 'energy-motes';
+  }
+
+  sync(motes: import('../sim/motes').EnergyMote[]): void {
+    for (const m of motes) {
+      let mesh = this.meshes.get(m.id);
+      if (!m.alive) {
+        if (mesh) mesh.visible = false;
+        continue;
+      }
+      if (!mesh) {
+        const color = new THREE.Color().setHSL(m.hue, 0.85, 0.62);
+        mesh = new THREE.Mesh(
+          new THREE.OctahedronGeometry(0.35, 0),
+          new THREE.MeshStandardMaterial({
+            color,
+            flatShading: true,
+            roughness: 0.35,
+            emissive: color,
+            emissiveIntensity: m.lodged ? 0.55 : 0.85,
+            transparent: true,
+            opacity: 0.92,
+          }),
+        );
+        mesh.scale.setScalar(m.size);
+        this.meshes.set(m.id, mesh);
+        this.group.add(mesh);
+      }
+      mesh.visible = true;
+      mesh.position.copy(bodyToThree(m.state.x, m.state.y, m.state.z));
+      mesh.rotation.x += 0.04;
+      mesh.rotation.y += 0.06;
+    }
+  }
+}
+
 export class WingPodRenderer {
   readonly group = new THREE.Group();
   private readonly mesh: THREE.Group;

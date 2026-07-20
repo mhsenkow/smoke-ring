@@ -24,6 +24,17 @@ import {
   takeFromInventory,
 } from './sim/inventory';
 import {
+  respawnMotes,
+  spawnMoteField,
+  tickMotes,
+  tryCollectMote,
+} from './sim/motes';
+import {
+  createPondPhysics,
+  tickPondTreePhysics,
+  tickTreeWaterFilm,
+} from './sim/pondPhysics';
+import {
   dripPondsIntoCisterns,
   pondWaterLeft,
   respawnPonds,
@@ -75,6 +86,7 @@ import {
 import { FreeOrbitCamera } from './render/camera';
 import { createSky, SKY_FOG_COLOR } from './render/sky';
 import {
+  MoteRenderer,
   PreyRenderer,
   TrajectoryLine,
   WingPodRenderer,
@@ -240,11 +252,13 @@ function main(): void {
         pathQueue: colony.pathQueue.length,
         plazaQueue: colony.plazaQueue.length,
         gardenQueue: colony.gardenQueue.length,
+        energy: colony.energy,
       },
       tribe: {
         count: stats.count,
         avgHunger: stats.avgHunger,
         mining: stats.mining,
+        gathering: stats.gathering,
         building: stats.building,
         gardening: stats.gardening,
       },
@@ -326,6 +340,7 @@ function main(): void {
 
   // Phase 3 sky: voxel water ponds + full voxel ∫-trees on the Ring
   const ponds = spawnPonds(5, seed, PHASE1_TREE.trunkLength);
+  const pondPhysics = createPondPhysics();
   const pondField = new VoxelPondField();
   scene.add(pondField.group);
   pondField.sync(ponds, true);
@@ -338,6 +353,11 @@ function main(): void {
   const preyRenderer = new PreyRenderer();
   scene.add(preyRenderer.group);
   preyRenderer.sync(prey);
+
+  const motes = spawnMoteField(22, seed, PHASE1_TREE.trunkLength);
+  const moteRenderer = new MoteRenderer();
+  scene.add(moteRenderer.group);
+  moteRenderer.sync(motes);
 
   const wing = createWingPod({
     x: tree.outTuftSpawn.x,
@@ -438,6 +458,15 @@ function main(): void {
       } else if (mountWingPod(wing, player.x, player.y, player.z)) {
         flash('Wing pod mounted — WASD thrust · Space Out · Shift+Space In · V land');
       } else flash('Approach the docked wing pod (near out-tuft) and press V');
+    }
+    if (e.code === 'KeyU') {
+      const pos = wing.mounted ? wing.state : player;
+      const got = tryCollectMote(motes, pos.x, pos.y, pos.z, wing.mounted ? 14 : 9);
+      if (got.energy > 0) {
+        colony.energy += got.energy;
+        flash(`Siphoned sky-mote · +${got.energy.toFixed(1)} branch energy`);
+        moteRenderer.sync(motes);
+      } else flash('No golden motes in reach — chase the drift or wait for lodge');
     }
     if (e.code === 'KeyG') {
       const pos = wing.mounted ? wing.state : player;
@@ -635,6 +664,7 @@ function main(): void {
       },
       inventory: { ...inventory },
       stockpileFood: stockpile.food,
+      colonyEnergy: colony.energy,
       cisternWater: colony.cisterns.map((c) => c.water),
       vitals: {
         health: vitals.health,
@@ -687,6 +717,7 @@ function main(): void {
     playerFood = d.player.food;
     Object.assign(inventory, d.inventory);
     stockpile.food = d.stockpileFood;
+    if (typeof d.colonyEnergy === 'number') colony.energy = d.colonyEnergy;
     d.cisternWater.forEach((w, i) => {
       if (colony.cisterns[i]) colony.cisterns[i]!.water = w;
     });
@@ -1070,6 +1101,7 @@ function main(): void {
       const tribeCtx = {
         fire: fireField,
         ponds,
+        motes,
         forageMul: vitalsFx.forageMul,
         hungerMul: vitalsFx.hungerMul,
       };
@@ -1086,8 +1118,12 @@ function main(): void {
       }
 
       tickPonds(ponds, physicsDt);
+      tickPondTreePhysics(pondPhysics, ponds, tree.body, tree.xCenter, physicsDt);
+      tickTreeWaterFilm(pondPhysics, tree.body, colony, tree.xCenter, physicsDt, rng);
       dripPondsIntoCisterns(ponds, colony, physicsDt);
       respawnPonds(ponds, rng, PHASE1_TREE.trunkLength, 0.01);
+      tickMotes(motes, tree.body, colony, tree.xCenter, physicsDt);
+      respawnMotes(motes, rng, PHASE1_TREE.trunkLength, 0.018);
       tickPrey(prey, physicsDt);
       respawnPrey(prey, rng, PHASE1_TREE.trunkLength, 0.015);
 
@@ -1132,6 +1168,7 @@ function main(): void {
 
     pondField.sync(ponds);
     preyRenderer.sync(prey);
+    moteRenderer.sync(motes);
     wingRenderer.sync(wing);
     if (wing.mounted) {
       trajLine.setSamples(previewWingCoast(wing, wingInput, 28));
@@ -1212,6 +1249,8 @@ function main(): void {
       const waterVoxels = ponds.reduce((a, p) => a + pondWaterLeft(p), 0);
       const tethered = ponds.filter((p) => p.tethered && p.alive).length;
       const preyAlive = prey.filter((p) => p.alive).length;
+      const motesAlive = motes.filter((m) => m.alive).length;
+      const motesLodged = motes.filter((m) => m.alive && m.lodged).length;
       const modeLabel = wing.mounted
         ? 'wing-pod'
         : player.mode === 'freefall'
@@ -1224,14 +1263,14 @@ function main(): void {
             (wing.mounted ? ` · fuel ${wing.fuel.toFixed(0)}/${wing.maxFuel}` : ''),
           `Bag  ${inventorySummary(inventory)}`,
           `Tree  health ${vitals.health.toFixed(0)} hyd ${vitals.hydration.toFixed(0)} integ ${vitals.integrity.toFixed(0)} orbit ${vitals.orbitOffset.toFixed(1)}${treeSnap.snapped ? ' · SNAPPED' : ''}${fireField.size ? ` · FIRE×${fireField.size}` : ''}`,
-          `Colony food ${stockpile.food} · cistern ${colony.waterTotal.toFixed(0)}/${colony.cisterns.reduce((a, c) => a + c.capacity, 0)} · huts ${hutsDone}/${colony.huts.length} · mine ${colony.mineQueue.length} · path ${colony.pathQueue.length} · plaza ${colony.plazaQueue.length} · garden ${colony.gardenQueue.length}`,
-          `Sky  ponds ${pondsAlive}/${ponds.length} (${waterVoxels} H₂O) · tethered ${tethered} · prey ${preyAlive} · ${skyTrees.length} trees · ring day ${ring.day}` +
+          `Colony food ${stockpile.food} · energy ${colony.energy.toFixed(1)} · cistern ${colony.waterTotal.toFixed(0)}/${colony.cisterns.reduce((a, c) => a + c.capacity, 0)} · huts ${hutsDone}/${colony.huts.length} · mine ${colony.mineQueue.length} · path ${colony.pathQueue.length} · plaza ${colony.plazaQueue.length} · garden ${colony.gardenQueue.length}`,
+          `Sky  ponds ${pondsAlive}/${ponds.length} (${waterVoxels} H₂O) · tethered ${tethered} · prey ${preyAlive} · motes ${motesAlive} (${motesLodged} lodged) · ${skyTrees.length} trees · ring day ${ring.day}` +
             (treeSnap.departing?.alive ? ' · drifting half' : ''),
-          `Jobs  mine ${stats.mining} forage ${stats.foraging} haul ${stats.hauling} pave ${stats.paving} plaza ${stats.plaza} garden ${stats.gardening} build ${stats.building} cistern ${stats.cistern} fire ${stats.firefight} water ${stats.waterhaul}`,
+          `Jobs  mine ${stats.mining} gather ${stats.gathering} forage ${stats.foraging} haul ${stats.hauling} pave ${stats.paving} plaza ${stats.plaza} garden ${stats.gardening} build ${stats.building} cistern ${stats.cistern} fire ${stats.firefight} water ${stats.waterhaul}`,
           intentLine,
           `Tool: ${toolLabel(tool)}` + (toastT > 0 ? `  ·  ${toast}` : ''),
           '',
-          'V wing · G hunt · H harpoon · C water · N snap · K Kendy · M ring · F5/F9 save',
+          'V wing · G hunt · U mote · H harpoon · C water · N snap · K Kendy · M ring · F5/F9 save',
         ].join('\n'),
       );
       renderVitalsBars({

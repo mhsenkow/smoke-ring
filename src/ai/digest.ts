@@ -24,6 +24,7 @@ export interface DigestInput {
     pathQueue: number;
     plazaQueue: number;
     gardenQueue: number;
+    energy?: number;
   };
   tribe: {
     count: number;
@@ -31,6 +32,7 @@ export interface DigestInput {
     mining: number;
     building: number;
     gardening: number;
+    gathering?: number;
   };
   sky: {
     pondsAlive: number;
@@ -55,9 +57,9 @@ export function digestGameState(s: DigestInput): string {
     `seed ${s.seed} tick ${s.tick}`,
     `tree hp ${s.tree.health.toFixed(0)} hyd ${s.tree.hydration.toFixed(0)} integ ${s.tree.integrity.toFixed(0)} orbit ${s.tree.orbitOffset.toFixed(1)}${s.tree.snapped ? ' SNAPPED' : ''}`,
     s.tree.crisis ? `crisis ${s.tree.crisis}` : 'crisis none',
-    `colony food ${s.colony.food} water ${s.colony.water.toFixed(0)} cisterns ${s.colony.cisterns} huts ${s.colony.hutsDone}/${s.colony.hutsTotal}`,
+    `colony food ${s.colony.food} water ${s.colony.water.toFixed(0)} energy ${(s.colony.energy ?? 0).toFixed(1)} cisterns ${s.colony.cisterns} huts ${s.colony.hutsDone}/${s.colony.hutsTotal}`,
     `queues mine ${s.colony.mineQueue} path ${s.colony.pathQueue} plaza ${s.colony.plazaQueue} garden ${s.colony.gardenQueue}`,
-    `tribe ${s.tribe.count} hunger ${s.tribe.avgHunger.toFixed(0)} jobs mine ${s.tribe.mining} build ${s.tribe.building} garden ${s.tribe.gardening}`,
+    `tribe ${s.tribe.count} hunger ${s.tribe.avgHunger.toFixed(0)} jobs mine ${s.tribe.mining} gather ${s.tribe.gathering ?? 0} build ${s.tribe.building} garden ${s.tribe.gardening}`,
     `sky ponds ${s.sky.pondsAlive} tethered ${s.sky.tethered} prey ${s.sky.preyAlive} fire ${s.sky.fire}`,
     `chairman hunger ${s.player.hunger.toFixed(0)} bag-food ${s.player.food} mode ${s.player.mode}`,
     'rhyme: East→Out, Out→West, West→In, In→East',
