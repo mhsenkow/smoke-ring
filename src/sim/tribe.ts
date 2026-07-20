@@ -66,6 +66,8 @@ export interface TribeContext {
   motes?: EnergyMote[];
   forageMul?: number;
   hungerMul?: number;
+  /** Live job roster — used to balance labor across big queues. */
+  jobCounts?: Partial<Record<JobKind, number>>;
 }
 
 export interface Tribesperson {
@@ -135,6 +137,51 @@ const ROLE_BIAS: Record<string, Partial<Record<JobKind, number>>> = {
   },
 };
 
+function shouldYieldCraft(
+  p: Tribesperson,
+  colony: ColonyState,
+  ctx: TribeContext,
+): boolean {
+  if (p.streak < 3) return false;
+  const mineQ = colony.mineQueue.length;
+  const pathQ = colony.pathQueue.length;
+  const plazaQ = colony.plazaQueue.length;
+  const gardenQ = colony.gardenQueue.length;
+  const hutQ = colony.huts.reduce(
+    (a, h) => a + (h.done ? 0 : h.queue.length),
+    0,
+  );
+  const myQ =
+    p.job === 'mine'
+      ? mineQ
+      : p.job === 'pave'
+        ? pathQ
+        : p.job === 'plaza'
+          ? plazaQ
+          : p.job === 'garden'
+            ? gardenQ
+            : p.job === 'build'
+              ? hutQ
+              : 9999;
+  const biggest = Math.max(mineQ, pathQ, plazaQ, gardenQ, hutQ);
+  if (biggest < 20) return false;
+  // Yield if another backlog is 2.5× yours and you already have company on this job
+  if (biggest < myQ * 2.5) return false;
+  const peers = ctx.jobCounts?.[p.job] ?? 1;
+  return peers >= 2;
+}
+
+function laborPenalty(job: JobKind, ctx: TribeContext): number {
+  const n = ctx.jobCounts?.[job] ?? 0;
+  // Each peer already on this job softens its appeal — spreads the crew
+  return 1 / (1 + n * 0.85);
+}
+
+function backlogBoost(queueLen: number): number {
+  // Big queues shout louder so plaza/path aren't starved by mining
+  return Math.min(1.6, 0.25 + queueLen / 50);
+}
+
 function bumpMastery(p: Tribesperson, job: JobKind): void {
   p.mastery[job] = Math.min(20, (p.mastery[job] ?? 0) + 1);
 }
@@ -203,13 +250,13 @@ export function kickstartTribeJobs(
   }
 }
 
-/** Two beds per finished hut level, plus the founding crew's tents. */
+/** Two beds per finished hut level, plus a founding crew of twelve. */
 export function tribeCapacity(colony: ColonyState): number {
   const beds = colony.huts.reduce(
-    (a, h) => a + (h.done ? 2 * h.level : 0),
+    (a, h) => a + (h.done ? 2 * h.level : h.queue.length > 0 ? 1 : 0),
     0,
   );
-  return 10 + beds;
+  return 12 + beds;
 }
 
 /** Deterministic member factory — name/role/color derive from id. */
@@ -344,6 +391,17 @@ export function stepTribesperson(
   // Keep feeding conversion work — tip never goes quiet
   if (totalWorkLeft(colony) < 40) {
     expandHomePlan(colony, body, xCenter);
+  }
+
+  // Spectate evolution: abandon a craft streak when another queue is starving
+  if (
+    p.job !== 'idle' &&
+    p.job !== 'eat' &&
+    p.job !== 'haul' &&
+    p.job !== 'firefight' &&
+    shouldYieldCraft(p, colony, ctx)
+  ) {
+    clearJob(p, colony, body, true);
   }
 
   // Urgent eat
@@ -501,10 +559,10 @@ function pickJob(
     cands.push({
       job: 'mine',
       score:
-        (0.55 + pressure.needMine + pressure.needWood * 0.5) *
+        (0.35 + backlogBoost(colony.mineQueue.length) + pressure.needWood * 0.4) *
           (bias.mine ?? 1) *
-          masteryOf('mine') +
-        0.35,
+          masteryOf('mine') *
+          laborPenalty('mine', ctx),
     });
   }
   // Forage only when stores are actually lean — don't stall the tip conversion
@@ -515,33 +573,40 @@ function pickJob(
         (0.2 + pressure.needFood * 0.7) *
         (bias.forage ?? 1) *
         forageMul *
-        masteryOf('forage'),
+        masteryOf('forage') *
+        laborPenalty('forage', ctx),
     });
   }
   if (pressure.needPaths > 0) {
     cands.push({
       job: 'pave',
       score:
-        (0.4 + pressure.needPaths) * (bias.pave ?? 1) * masteryOf('pave') + 0.2,
+        (0.55 + backlogBoost(colony.pathQueue.length)) *
+          (bias.pave ?? 1) *
+          masteryOf('pave') *
+          laborPenalty('pave', ctx) +
+        0.15,
     });
   }
   if (pressure.needPlaza > 0) {
     cands.push({
       job: 'plaza',
       score:
-        (0.45 + pressure.needPlaza) *
+        (0.6 + backlogBoost(colony.plazaQueue.length)) *
           (bias.plaza ?? 1) *
-          masteryOf('plaza') +
-        0.25,
+          masteryOf('plaza') *
+          laborPenalty('plaza', ctx) +
+        0.2,
     });
   }
   if (pressure.needGarden > 0) {
     cands.push({
       job: 'garden',
       score:
-        (0.42 + pressure.needGarden) *
+        (0.65 + backlogBoost(colony.gardenQueue.length) + (colony.bedsPlanted < 8 ? 0.4 : 0)) *
           (bias.garden ?? 1) *
-          masteryOf('garden') +
+          masteryOf('garden') *
+          laborPenalty('garden', ctx) +
         0.2,
     });
   }
@@ -549,10 +614,11 @@ function pickJob(
     cands.push({
       job: 'build',
       score:
-        (0.5 + pressure.needHuts + pressure.needUpgrade * 0.6) *
+        (0.7 + pressure.needHuts + pressure.needUpgrade * 0.6) *
           (bias.build ?? 1) *
-          masteryOf('build') +
-        0.3,
+          masteryOf('build') *
+          laborPenalty('build', ctx) +
+        0.35,
     });
   }
   if (pressure.needGather > 0.15 && ctx.motes?.some((m) => m.alive)) {
@@ -561,13 +627,17 @@ function pickJob(
       score:
         (0.35 + pressure.needGather) *
         (bias.gather ?? 1) *
-        masteryOf('gather'),
+        masteryOf('gather') *
+        laborPenalty('gather', ctx),
     });
   }
   if (pressure.needCistern > 0 && colony.stockpile.food > 4) {
     cands.push({
       job: 'cistern',
-      score: (0.22 + pressure.needCistern) * (bias.cistern ?? 1),
+      score:
+        (0.22 + pressure.needCistern) *
+        (bias.cistern ?? 1) *
+        laborPenalty('cistern', ctx),
     });
   }
   // Haul water from tethered ponds when cisterns thirsty
@@ -585,9 +655,12 @@ function pickJob(
     }
   }
 
-  // Streak: keep converting the tip — long craft runs feel like a living crew
-  if (p.lastCraft && p.streak > 0 && p.streak < 14 && !(fire && fire.size > 3)) {
-    if (cands.some((c) => c.job === p.lastCraft)) {
+  // Streak: keep converting — but break early if labor is unbalanced
+  if (p.lastCraft && p.streak > 0 && p.streak < 10 && !(fire && fire.size > 3)) {
+    if (
+      !shouldYieldCraft({ ...p, job: p.lastCraft, streak: p.streak }, colony, ctx) &&
+      cands.some((c) => c.job === p.lastCraft)
+    ) {
       if (tryAssignJob(p, p.lastCraft, body, colony, xCenter, rng, ctx)) return;
     }
     p.streak = 0;
@@ -930,21 +1003,37 @@ function actAtTarget(
   }
 
   if (p.job === 'mine' && p.workCell) {
-    const dug = digBlock(body, p.workCell.x, p.workCell.y, p.workCell.z);
-    if (dug.ok && spendCraftBoost(colony, rng)) {
-      digBlock(body, p.workCell.x, p.workCell.y, p.workCell.z);
+    // Batch clear — watching should show the canopy peel back
+    let mined = 0;
+    let cell = p.workCell;
+    while (cell && mined < 3) {
+      const dug = digBlock(body, cell.x, cell.y, cell.z);
+      if (dug.ok && (dug.foodGained ?? 0) > 0) {
+        p.carryingFood += dug.foodGained ?? 0;
+      }
+      if (dug.ok && dug.block === Block.Bark) depositBark(colony.stockpile, 1);
+      if (dug.ok && dug.block === Block.Wood) depositWood(colony.stockpile, 1);
+      if (dug.ok && dug.block === Block.Foliage) {
+        depositBark(colony.stockpile, 1);
+        if (rng() < 0.22) depositWood(colony.stockpile, 1);
+      }
+      mined++;
+      p.streak++;
+      pruneDeadMineCells(colony, body);
+      const next = nearestQueued(colony.mineQueue, p);
+      if (!next || dist(p, next) >= 5) break;
+      popQueued(colony.mineQueue, next);
+      cell = next;
+      p.workCell = next;
     }
-    if (dug.ok && (dug.foodGained ?? 0) > 0) {
-      p.carryingFood += dug.foodGained ?? 0;
-    }
-    if (dug.ok && dug.block === Block.Bark) depositBark(colony.stockpile, 1);
-    if (dug.ok && dug.block === Block.Wood) depositWood(colony.stockpile, 1);
-    // Cleared foliage also yields a scrap of bark for paths
-    if (dug.ok && dug.block === Block.Foliage && rng() < 0.35) {
-      depositBark(colony.stockpile, 1);
+    if (spendCraftBoost(colony, rng)) {
+      const extra = nearestQueued(colony.mineQueue, p);
+      if (extra && dist(p, extra) < 5) {
+        popQueued(colony.mineQueue, extra);
+        digBlock(body, extra.x, extra.y, extra.z);
+      }
     }
     bumpMastery(p, 'mine');
-    p.streak++;
     // Haul leaf-food once arms are full — then back to clearing
     if (p.carryingFood >= 4) {
       p.job = 'haul';
@@ -959,9 +1048,8 @@ function actAtTarget(
       );
       return;
     }
-    pruneDeadMineCells(colony, body);
     const next = nearestQueued(colony.mineQueue, p);
-    if (next && dist(p, next) < 8 && p.streak < craftStreakCap(colony, 16)) {
+    if (next && dist(p, next) < 8 && p.streak < craftStreakCap(colony, 14)) {
       popQueued(colony.mineQueue, next);
       p.workCell = next;
       p.target = standNear(next.x, next.y, next.z, body, xCenter);
@@ -974,16 +1062,22 @@ function actAtTarget(
   }
 
   if (p.job === 'pave' && p.workCell) {
-    // Paths prefer bark from the stockpile; fall back to foliage-in-place
-    if (colony.stockpile.bark > 0) takeBark(colony.stockpile, 1);
-    pavePathCell(body, p.workCell.x, p.workCell.y, p.workCell.z);
-    if (spendCraftBoost(colony, rng)) {
-      pavePathCell(body, p.workCell.x, p.workCell.y, p.workCell.z);
+    let cell = p.workCell;
+    let n = 0;
+    while (cell && n < 4) {
+      if (colony.stockpile.bark > 0) takeBark(colony.stockpile, 1);
+      pavePathCell(body, cell.x, cell.y, cell.z);
+      n++;
+      p.streak++;
+      const next = nearestQueued(colony.pathQueue, p);
+      if (!next || dist(p, next) >= 4.5) break;
+      popQueued(colony.pathQueue, next);
+      cell = next;
+      p.workCell = next;
     }
     bumpMastery(p, 'pave');
-    p.streak++;
     const next = nearestQueued(colony.pathQueue, p);
-    if (next && dist(p, next) < 7 && p.streak < 12) {
+    if (next && dist(p, next) < 7 && p.streak < 16) {
       popQueued(colony.pathQueue, next);
       p.workCell = next;
       p.target = standNear(next.x, next.y, next.z, body, xCenter);
@@ -996,12 +1090,22 @@ function actAtTarget(
   }
 
   if (p.job === 'plaza' && p.workCell) {
-    if (colony.stockpile.bark > 0) takeBark(colony.stockpile, 1);
-    pavePathCell(body, p.workCell.x, p.workCell.y, p.workCell.z);
+    let cell = p.workCell;
+    let n = 0;
+    while (cell && n < 4) {
+      if (colony.stockpile.bark > 0) takeBark(colony.stockpile, 1);
+      pavePathCell(body, cell.x, cell.y, cell.z);
+      n++;
+      p.streak++;
+      const next = nearestQueued(colony.plazaQueue, p);
+      if (!next || dist(p, next) >= 4.5) break;
+      popQueued(colony.plazaQueue, next);
+      cell = next;
+      p.workCell = next;
+    }
     bumpMastery(p, 'plaza');
-    p.streak++;
     const next = nearestQueued(colony.plazaQueue, p);
-    if (next && dist(p, next) < 7 && p.streak < 14) {
+    if (next && dist(p, next) < 7 && p.streak < 18) {
       popQueued(colony.plazaQueue, next);
       p.workCell = next;
       p.target = standNear(next.x, next.y, next.z, body, xCenter);
@@ -1014,12 +1118,24 @@ function actAtTarget(
   }
 
   if (p.job === 'garden' && p.gardenCell) {
-    const applied = applyGardenCell(body, p.gardenCell);
-    if (applied && p.gardenCell.kind === 'bed') colony.bedsPlanted++;
+    let cell = p.gardenCell;
+    let n = 0;
+    while (cell && n < 3) {
+      const applied = applyGardenCell(body, cell);
+      if (applied && cell.kind === 'bed') colony.bedsPlanted++;
+      if (applied && cell.kind === 'post') depositWood(colony.stockpile, 1);
+      n++;
+      p.streak++;
+      const next = nearestGarden(colony.gardenQueue, p);
+      if (!next || dist(p, next) >= 4.5) break;
+      popGarden(colony.gardenQueue, next);
+      cell = next;
+      p.gardenCell = next;
+      p.workCell = { x: next.x, y: next.y, z: next.z };
+    }
     bumpMastery(p, 'garden');
-    p.streak++;
     const next = nearestGarden(colony.gardenQueue, p);
-    if (next && dist(p, next) < 7 && p.streak < 12) {
+    if (next && dist(p, next) < 7 && p.streak < 16) {
       popGarden(colony.gardenQueue, next);
       p.gardenCell = next;
       p.workCell = { x: next.x, y: next.y, z: next.z };
@@ -1039,18 +1155,20 @@ function actAtTarget(
     if (hut) {
       const wasUpgrading = hut.upgrading;
       const prevLevel = hut.level;
-      // Upgrades and walls prefer wood from the ledger
-      if (colony.stockpile.wood > 0) takeWood(colony.stockpile, 1);
-      completeHutCell(hut, body);
+      // Batch a few wall cells per arrival so huts rise while you watch
+      for (let i = 0; i < 3 && hut.queue.length > 0; i++) {
+        if (colony.stockpile.wood > 0) takeWood(colony.stockpile, 1);
+        completeHutCell(hut, body);
+        p.streak++;
+      }
       bumpMastery(p, 'build');
-      p.streak++;
       if (hut.done && wasUpgrading && hut.level > prevLevel) {
         p.intent = `finished a level-${hut.level} hut loft`;
         clearJob(p, colony, body);
         return;
       }
       const cell = nextHutCell(hut);
-      if (cell && p.streak < 16) {
+      if (cell && p.streak < 20) {
         p.workCell = cell;
         p.target = standNear(cell.x, cell.y, cell.z, body, xCenter);
         p.intent = hut.upgrading ? 'raising a hut loft' : 'raising a hut wall';
@@ -1137,14 +1255,15 @@ function nearestGarden(
   p: Tribesperson,
 ): GardenWorkCell | null {
   if (queue.length === 0) return null;
-  let best = queue[0]!;
-  let bestD = dist(p, best);
-  for (let i = 1; i < queue.length; i++) {
-    const c = queue[i]!;
+  // Prefer crop beds so passive food starts while you watch
+  let best: GardenWorkCell | null = null;
+  let bestScore = Infinity;
+  for (const c of queue) {
     const d = dist(p, c);
-    if (d < bestD) {
+    const score = d - (c.kind === 'bed' ? 3.5 : c.kind === 'post' ? 1 : 0);
+    if (score < bestScore) {
       best = c;
-      bestD = d;
+      bestScore = score;
     }
   }
   return best;

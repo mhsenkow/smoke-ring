@@ -69,7 +69,12 @@ describe('idle colony loop', () => {
       h.done = true;
       h.level = 2;
     }
-    expect(tribeCapacity(colony)).toBe(18);
+    // Clear unfinished hut partial credit so capacity is pure loft math
+    for (const h of colony.huts.slice(2)) {
+      h.queue.length = 0;
+      h.done = false;
+    }
+    expect(tribeCapacity(colony)).toBe(12 + 2 * 2 * 2);
   });
 
   it('queues hut upgrades when wood is plentiful', () => {
@@ -104,11 +109,14 @@ describe('idle colony loop', () => {
       h.queue.length = 0;
       h.done = true;
     }
+    for (const h of colony.huts.slice(2)) {
+      h.queue.length = 0;
+    }
     const tribe = createTribe(tree.outTuftSpawn, 10, 'idle-grow');
     const rng = createRng('idle-grow');
     const before = tribe.length;
     const cap = tribeCapacity(colony);
-    expect(cap).toBe(14);
+    expect(cap).toBe(12 + 4); // founding + 2×2 beds
     for (let i = 0; i < 20; i++) {
       tryGrowTribe(tribe, colony, tree.body, tree.xCenter, rng);
     }

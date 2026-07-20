@@ -54,6 +54,8 @@ Beyond the phase plan: **pond ↔ trunk water physics** (tidal cling, bark splas
 
 The tuft runs as a mild idle game: gardens grow food from planted beds; excess food mills into **seeds** that open new plots; mining banks **bark/wood** spent on paths and hut lofts; finished huts **upgrade** (levels 1–3) for more beds; population grows into that capacity; when every goal is met the colony **tiers up** and dreams bigger. Wing-pod fuel comes from colony energy at the dock (no free refill). Your ring sector’s gas/water/flora softens vitals and sky respawns.
 
+**Just watch:** labor rebalances across mine / pave / plaza / garden / build so big queues don’t starve. Craft happens in batches, so the tip visibly peels and settles while you orbit. Every ~18s a “Tuft pulse” toast reports workers, beds, and food grown. Press `2` / `3` for 3× / 10× if you want the pad to accelerate.
+
 ---
 
 ## Dev

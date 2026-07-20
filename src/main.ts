@@ -16,6 +16,7 @@ import {
   bootstrapColonyPlan,
   createColonyState,
   tickColonyIdle,
+  totalWorkLeft,
 } from './sim/colonyPlan';
 import { FireField } from './sim/fire';
 import {
@@ -116,7 +117,7 @@ import { spawnSkyTrees } from './world/skyTrees';
 import { generateIntegralTree, PHASE1_TREE } from './world/treeGen';
 import { pickAcrossBodies, type PickableBody } from './world/pick';
 
-const TRIBE_SIZE = 10;
+const TRIBE_SIZE = 12;
 
 function main(): void {
   const canvas = document.getElementById('game-canvas') as HTMLCanvasElement;
@@ -334,6 +335,8 @@ function main(): void {
   let growthAccum = 0;
   let lastDoneHuts = 0;
   let lastHutLevels = 0;
+  let watchPulseAccum = 0;
+  let watchFoodGrown = 0;
 
   const gravArrow = new THREE.ArrowHelper(
     new THREE.Vector3(0, 1, 0),
@@ -1124,12 +1127,26 @@ function main(): void {
         jumpBuffered = false;
       }
 
+      const statsForLabor = tribeStats(tribe);
       const tribeCtx = {
         fire: fireField,
         ponds,
         motes,
         forageMul: vitalsFx.forageMul,
         hungerMul: vitalsFx.hungerMul,
+        jobCounts: {
+          mine: statsForLabor.mining,
+          pave: statsForLabor.paving,
+          plaza: statsForLabor.plaza,
+          garden: statsForLabor.gardening,
+          build: statsForLabor.building,
+          gather: statsForLabor.gathering,
+          forage: statsForLabor.foraging,
+          haul: statsForLabor.hauling,
+          cistern: statsForLabor.cistern,
+          firefight: statsForLabor.firefight,
+          waterhaul: statsForLabor.waterhaul,
+        },
       };
       for (const p of tribe) {
         stepTribesperson(
@@ -1155,6 +1172,24 @@ function main(): void {
       }
       if (idleFx.upgradesQueued > 0) {
         flash('Builders raise a hut loft — more beds for newcomers');
+      }
+      if (idleFx.foodGrown > 0) {
+        watchFoodGrown += idleFx.foodGrown;
+      }
+      watchPulseAccum += physicsDt;
+      if (watchPulseAccum >= 18) {
+        watchPulseAccum = 0;
+        const stats = tribeStats(tribe);
+        const busyN = tribe.filter((t) => t.job !== 'idle').length;
+        const qLeft = totalWorkLeft(colony);
+        flash(
+          `Tuft pulse · ${busyN}/${tribe.length} working · beds ${colony.bedsPlanted} · food +${watchFoodGrown} · work left ${qLeft}` +
+            (watchFoodGrown === 0 && colony.bedsPlanted === 0
+              ? ' · gardens still planting'
+              : ''),
+        );
+        watchFoodGrown = 0;
+        void stats;
       }
       growthAccum += physicsDt;
       if (growthAccum >= 7) {

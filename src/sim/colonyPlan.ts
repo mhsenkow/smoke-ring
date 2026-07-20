@@ -381,10 +381,10 @@ export function tickColonyIdle(
   xCenter: number,
   dt: number,
 ): IdleTickResult {
-  // Passive food from planted crop beds (~1 food per bed per 25s).
+  // Passive food from planted crop beds (~1 food per bed per ~12s — visible while watching).
   let foodGrown = 0;
   if (colony.bedsPlanted > 0 && colony.stockpile.food < FOOD_SOFT_CAP) {
-    colony.gardenClock += colony.bedsPlanted * 0.04 * dt;
+    colony.gardenClock += colony.bedsPlanted * 0.085 * dt;
     if (colony.gardenClock >= 1) {
       foodGrown = Math.floor(colony.gardenClock);
       colony.gardenClock -= foodGrown;
